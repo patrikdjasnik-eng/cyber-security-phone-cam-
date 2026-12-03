@@ -1,0 +1,45 @@
+# RabbitHollow Field 🐇
+
+Nativní pracovní APK pro Android: provoz, sklad a prověření vozidel. Rozhraní česky, celý záběr kamery bez ořezu, fialové sledovací rámečky. ARM64, Android 8–16; zaměření na OnePlus Nord 4. Fyzické ověření na telefonu je ještě potřeba.
+
+- **Sklad:** více čárových/QR kódů v jednom záběru, trvalá místní evidence unikátních hodnot, CSV, rozbor podporovaných GS1 AI, místní katalog zboží a evidence tiskáren. Stejný EAN na dvou kusech je jedna unikátní hodnota, ne automaticky dva kusy. ML Kit čte Data Matrix pouze uprostřed obrazu, jeden na snímek.
+- **Provoz / pevná kamera:** EfficientDet Lite0 pro auta, autobusy, nákladní auta a motocykly; vlastní ID, převod roviny vozovky z obrazu do metrů, rychlost z reálných časů snímků. Telefon upevni, zadej skutečnou šířku/délku obdélníku a označ čtyři rohy po obvodu. Měří se jen uvnitř této plochy. Zoom, objektiv, přerušení kamery nebo zjištěný pohyb kalibraci zruší. Samotné IMU neumí zachytit každé posunutí telefonu.
+- **Provoz / pohyb:** experimentální ARCore sledování pohybu kamery, ukotvení roviny vozovky a průsečíky paprsků ve světových metrech. Před měřením vyber nalezenou vozovku klepnutím. Ztráta AR sledování vyžaduje nové ukotvení. Rovina musí odpovídat silnici; vzdálené objekty, zakrytí kol, drift, sklo a členitá silnice mohou měření znehodnotit. Nejde o ověřený policejní rychloměr. Nord 4 podporuje ARCore, ale existuje [hlášení problémů s OxygenOS 16](https://github.com/google-ar/arcore-android-sdk/issues/1791).
+- **Vozidlo:** nepřipojený HTTPS konektor podle VIN/SPZ, oddělení nenalezeného záznamu od chyby, místní cache výpisů. Žádné smyšlené registry ani automatické přístupy do Cebia. Skutečná data a oprávnění poskytuje připojený systém.
+
+**Offline:** model detekce aut i model čtení kódů jsou uvnitř APK. Kamera, kalibrované výpočty, místní katalog a CSV fungují bez internetu. Pohyblivý režim vyžaduje předem nainstalované/aktualizované Služby Google Play pro AR a ověření na konkrétním telefonu. Nová historie vozidla a nové cenové údaje vyžadují internet; uložené karty mají datum načtení.
+
+**Zboží:** ručně evidovaný výrobce/dodavatel/distribuce mají vlastní zdroj. Tlačítko „Dohledat online“ načítá dostupné potraviny z [Open Food Facts](https://world.openfoodfacts.org/) a jednotlivá cenová hlášení z [Open Prices](https://prices.openfoodfacts.org/) (ODbL, komunitní data). Značka není automaticky výrobce, prodejní země není distribuční cesta. Ceny z různých měn či jednotek se neslévají v domnělou tržní cenu. Starší cache se při chybě zdroje zachová.
+
+**Tiskárna:** běžný EAN/SSCC neobsahuje model ani rok výroby tiskárny. Vlastní QR může obsahovat `{"schema":"rabbithollow.label.v1","productCode":"8594000000006","printerId":"SKLAD-01"}`. Výrobce/model/rok se pak dohledá v ručně vedené evidenci se zdrojem. GS1 datum výroby znamená výrobu zboží, ne tiskárny. Úplná validace všech pravidel GS1 není součástí tohoto základu.
+
+## Sestavení
+
+JDK 21, Android SDK 35 / Build Tools 35.0.0, Python 3, první sestavení s internetem. V Android Studiu otevři kořen projektu a nastav Gradle JDK 21. Případně:
+
+```bash
+python scripts/prepare_model.py
+./gradlew :core:test :app:lintDebug :app:assembleDebug
+```
+
+Windows: `python scripts/prepare_model.py`, potom `gradlew.bat :core:test :app:lintDebug :app:assembleDebug`.
+
+APK: `app/build/outputs/apk/debug/app-debug.apk`. Instalace: `adb install -r app/build/outputs/apk/debug/app-debug.apk`. APK je vývojová, automaticky podepsaná debug klíčem. Kamera se používá pouze při otevření skeneru nebo provozu; aplikace nemá službu běžící na pozadí. Katalogy/etikety jsou v soukromé SQLite databázi, export pouze do uživatelem vybraného souboru.
+
+## Konektor vozidel
+
+V APK nastav konečnou HTTPS adresu vlastního backendu a dočasný bearer token mobilního uživatele. Token je jen v paměti, nikoli v repozitáři nebo záloze. Backend zajišťuje autentizaci, oprávnění, audit a vazbu na skutečného poskytovatele dat. Přístup k vlastníkovi je podle oprávnění zdroje; běžné komerční výpisy osobní údaje soukromých vlastníků neposkytují.
+
+`POST <nastavený-endpoint>`, hlavička `Authorization: Bearer …`, JSON:
+
+```json
+{"type":"vin","identifier":"WVWZZZ1JZXW000001","reason":"testovací případ"}
+```
+
+Kontrakt odpovědi (pouze příklad formátu, ne skutečný výpis):
+
+```json
+{"status":"found","source":"Firemní testovací systém","as_of":"2026-12-03","vehicle":{"make":"TEST","model":"DEMO","year":2020,"fuel":null,"odometer_km":null,"inspection_valid_to":null,"accidents":null,"stolen":null,"owner_type":null,"owner":null}}
+```
+
+Nenalezeno: `{"status":"not_found","source":"…","as_of":"…"}`. Chybějící údaje mají `null`, nikoli domnělé „v pořádku“. Při změně poskytovatele smaž staré uložené výpisy.
