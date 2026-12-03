@@ -2,6 +2,10 @@
 
 Nativní pracovní APK pro Android: provoz, sklad a prověření vozidel. Rozhraní česky, celý záběr kamery bez ořezu, fialové sledovací rámečky. ARM64, Android 8–16; zaměření na OnePlus Nord 4. Fyzické ověření na telefonu je ještě potřeba.
 
+**Verze 0.2:** grafitové rozhraní s nativními ikonami, sbalitelným panelem a celou obrazovkou. CameraX má vlastní GPU náhled s požadovaným rozlišením 1920 × 1080; skutečná volba telefonu se zobrazuje v záhlaví. Analýza běží odděleně: 1280 × 720, případně 1920 × 1080 pro detail štítků, s hardwarovým fallbackem. Rámečky se převádějí mezi souřadnicemi obou streamů. Klepnutí ostří a měří světlo, dva prsty přibližují, nastavení nabízí expozici, mřížku a popisky. ARCore také kreslí přímo z kamerové textury; analytický obraz se převádí z YUV bez JPEG. Výkon a ostření vyžadují ověření na fyzickém telefonu.
+
+Vývojová APK má balíček `cz.rabbithollow.field.preview` a název **Field Preview**. Instaluje se vedle první verze a nemaže její evidenci.
+
 - **Sklad:** více čárových/QR kódů v jednom záběru, trvalá místní evidence unikátních hodnot, CSV, rozbor podporovaných GS1 AI, místní katalog zboží a evidence tiskáren. Stejný EAN na dvou kusech je jedna unikátní hodnota, ne automaticky dva kusy. ML Kit čte Data Matrix pouze uprostřed obrazu, jeden na snímek.
 - **Provoz / pevná kamera:** EfficientDet Lite0 pro auta, autobusy, nákladní auta a motocykly; vlastní ID, převod roviny vozovky z obrazu do metrů, rychlost z reálných časů snímků. Telefon upevni, zadej skutečnou šířku/délku obdélníku a označ čtyři rohy po obvodu. Měří se jen uvnitř této plochy. Zoom, objektiv, přerušení kamery nebo zjištěný pohyb kalibraci zruší. Samotné IMU neumí zachytit každé posunutí telefonu.
 - **Provoz / pohyb:** experimentální ARCore sledování pohybu kamery, ukotvení roviny vozovky a průsečíky paprsků ve světových metrech. Před měřením vyber nalezenou vozovku klepnutím. Ztráta AR sledování vyžaduje nové ukotvení. Rovina musí odpovídat silnici; vzdálené objekty, zakrytí kol, drift, sklo a členitá silnice mohou měření znehodnotit. Nejde o ověřený policejní rychloměr. Nord 4 podporuje ARCore, ale existuje [hlášení problémů s OxygenOS 16](https://github.com/google-ar/arcore-android-sdk/issues/1791).
@@ -19,7 +23,7 @@ JDK 21, Android SDK 35 / Build Tools 35.0.0, Python 3, první sestavení s inter
 
 ```bash
 python scripts/prepare_model.py
-./gradlew :core:test :app:lintDebug :app:assembleDebug
+./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
 Windows: `python scripts/prepare_model.py`, potom `gradlew.bat :core:test :app:lintDebug :app:assembleDebug`.

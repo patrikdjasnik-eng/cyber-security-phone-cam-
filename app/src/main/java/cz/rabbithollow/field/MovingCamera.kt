@@ -11,15 +11,16 @@ import androidx.activity.ComponentActivity
 import com.google.ar.core.*
 import com.google.ar.core.exceptions.NotYetAvailableException
 import cz.rabbithollow.field.core.*
-import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-data class MovingFrame(val bitmap: Bitmap,val time: Double,val projector: ((V2)->V2?)?,val calibrated: Boolean)
-
 /** Experimentální VIO režim. ARCore drží metricky škálovanou kameru ve světě. */
-class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfaceView,private val onFrame: (MovingFrame)->Unit,private val onState: (String)->Unit,private val onInvalidated: ()->Unit): GLSurfaceView.Renderer {
+class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfaceView,private val onFrame: (CameraFrame)->Unit,private val onState: (String)->Unit,private val onInvalidated: ()->Unit): GLSurfaceView.Renderer {
     private var session: Session?=null
     private var anchor: Anchor?=null
     private var texture=0
@@ -29,6 +30,13 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private var lastAnchor: V3?=null
     private var hadTracking=false
     private var rotation=0
+    var shouldAnalyze: ()->Boolean={true}
+    private val inFlight=AtomicBoolean(false)
+    private var program=0
+    private var drawLeft=0;private var drawTop=0;private var drawWidth=1;private var drawHeight=1
+    private fun buffer(values: FloatArray): FloatBuffer=ByteBuffer.allocateDirect(values.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {put(values);position(0)}
+    private val vertices=buffer(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f))
+    private val uv=buffer(FloatArray(8))
     private val pendingTap=AtomicReference<V2?>(null)
     init { surface.setEGLContextClientVersion(2);surface.preserveEGLContextOnPause=true;surface.setRenderer(this) }
     fun start(): Boolean {
@@ -59,19 +67,32 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,texture)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE)
+        val vertex=shader(GLES20.GL_VERTEX_SHADER,"attribute vec2 position; attribute vec2 texcoord; varying vec2 uv; void main(){gl_Position=vec4(position,0.0,1.0);uv=texcoord;}")
+        val fragment=shader(GLES20.GL_FRAGMENT_SHADER,"#extension GL_OES_EGL_image_external : require\nprecision mediump float; uniform samplerExternalOES image; varying vec2 uv; void main(){gl_FragColor=texture2D(image,uv);}")
+        program=GLES20.glCreateProgram();GLES20.glAttachShader(program,vertex);GLES20.glAttachShader(program,fragment);GLES20.glLinkProgram(program)
+        GLES20.glDeleteShader(vertex);GLES20.glDeleteShader(fragment)
+        val linked=IntArray(1);GLES20.glGetProgramiv(program,GLES20.GL_LINK_STATUS,linked,0);check(linked[0]!=0)
     }
     override fun onSurfaceChanged(gl: GL10?,width: Int,height: Int) { w=width;h=height }
     private fun invalidateRoad() {
         anchor?.detach();anchor=null;lastAnchor=null;onInvalidated()
     }
     override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glViewport(0,0,w,h);GLES20.glClearColor(.027f,.035f,.051f,1f);GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val s=session ?: return
         try {
             s.setCameraTextureName(texture)
             @Suppress("DEPRECATION") val display=activity.windowManager.defaultDisplay.rotation
-            s.setDisplayGeometry(display,w,h)
+            val textureSize=s.cameraConfig.textureSize
+            val rw=if(rotation%180==0)textureSize.width else textureSize.height;val rh=if(rotation%180==0)textureSize.height else textureSize.width
+            val scale=minOf(w.toFloat()/rw,h.toFloat()/rh)
+            drawWidth=(rw*scale).toInt().coerceAtLeast(1);drawHeight=(rh*scale).toInt().coerceAtLeast(1)
+            drawLeft=(w-drawWidth)/2;drawTop=(h-drawHeight)/2
+            s.setDisplayGeometry(display,drawWidth,drawHeight)
             val frame=s.update();val camera=frame.camera
+            if(frame.timestamp!=0L)drawCamera(frame)
             if(camera.trackingState!=TrackingState.TRACKING) {
                 if(hadTracking)invalidateRoad()
                 hadTracking=false
@@ -121,24 +142,39 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 val r=pose.rotateVector(floatArrayOf((px[0]-center[0])/focal[0],-(px[1]-center[1])/focal[1],-1f))
                 road.intersect(cameraPoint,V3(r[0].toDouble(),r[1].toDouble(),r[2].toDouble()))?.let { V2(it.x,it.z) }
             } }
-            frame.acquireCameraImage().use { image ->
+            if(!shouldAnalyze() || !inFlight.compareAndSet(false,true))return
+            try {frame.acquireCameraImage().use { image ->
                 val raw=rgb(image)
-                val bitmap=if(rotation==0)raw else Bitmap.createBitmap(raw,0,0,raw.width,raw.height,Matrix().apply { postRotate(rotation.toFloat()) },true)
-                onFrame(MovingFrame(bitmap,frame.timestamp/1e9,projection,plane!=null))
-            }
+                val bitmap=if(rotation==0)raw else Bitmap.createBitmap(raw,0,0,raw.width,raw.height,Matrix().apply {postRotate(rotation.toFloat())},true).also {if(it!==raw)raw.recycle()}
+                fun point(p: V2): V2 {val view=FloatArray(2);frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,rawPoint(p),Coordinates2d.VIEW,view);return V2((view[0]+drawLeft)/w.toDouble(),(view[1]+drawTop)/h.toDouble())}
+                val mapping=FrameMapping.fromPoints(point(V2(0.0,0.0)),point(V2(1.0,0.0)),point(V2(0.0,1.0)))
+                val viewport=Box(drawLeft/w.toDouble(),drawTop/h.toDouble(),(drawLeft+drawWidth)/w.toDouble(),(drawTop+drawHeight)/h.toDouble())
+                onFrame(CameraFrame(bitmap,frame.timestamp/1e9,mapping,projection,viewport,finished={inFlight.set(false)}))
+            }} catch(e: Exception){inFlight.set(false);throw e}
         } catch(_:NotYetAvailableException) { /* CPU snímek ještě není dostupný. */ }
         catch(_:Exception) { invalidateRoad();onState("AR kamera přerušena · měření pozastaveno") }
     }
+    private fun shader(type: Int,source: String): Int {
+        val shader=GLES20.glCreateShader(type);GLES20.glShaderSource(shader,source);GLES20.glCompileShader(shader)
+        val compiled=IntArray(1);GLES20.glGetShaderiv(shader,GLES20.GL_COMPILE_STATUS,compiled,0)
+        check(compiled[0]!=0);return shader
+    }
+    private fun drawCamera(frame: Frame) {
+        vertices.position(0);uv.position(0)
+        frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,vertices,Coordinates2d.TEXTURE_NORMALIZED,uv)
+        vertices.position(0);uv.position(0)
+        GLES20.glViewport(drawLeft,h-drawTop-drawHeight,drawWidth,drawHeight);GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glUseProgram(program);GLES20.glActiveTexture(GLES20.GL_TEXTURE0);GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,texture)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program,"image"),0)
+        val position=GLES20.glGetAttribLocation(program,"position");val tex=GLES20.glGetAttribLocation(program,"texcoord")
+        GLES20.glEnableVertexAttribArray(position);GLES20.glEnableVertexAttribArray(tex)
+        GLES20.glVertexAttribPointer(position,2,GLES20.GL_FLOAT,false,0,vertices);GLES20.glVertexAttribPointer(tex,2,GLES20.GL_FLOAT,false,0,uv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4)
+        GLES20.glDisableVertexAttribArray(position);GLES20.glDisableVertexAttribArray(tex)
+    }
     private fun rgb(image: Image): Bitmap {
-        val w=image.width;val h=image.height;val data=ByteArray(w*h*3/2)
-        val planes=image.planes
-        for(y in 0 until h)for(x in 0 until w)data[y*w+x]=planes[0].buffer.get(y*planes[0].rowStride+x*planes[0].pixelStride)
-        var index=w*h
-        for(y in 0 until h/2)for(x in 0 until w/2) {
-            data[index++]=planes[2].buffer.get(y*planes[2].rowStride+x*planes[2].pixelStride)
-            data[index++]=planes[1].buffer.get(y*planes[1].rowStride+x*planes[1].pixelStride)
-        }
-        val stream=ByteArrayOutputStream();YuvImage(data,android.graphics.ImageFormat.NV21,w,h,null).compressToJpeg(Rect(0,0,w,h),88,stream)
-        val bytes=stream.toByteArray();return BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+        val planes=image.planes.map {YuvRgb.Plane(it.buffer,it.rowStride,it.pixelStride)}
+        val pixels=YuvRgb.convert(image.width,image.height,planes[0],planes[1],planes[2])
+        return Bitmap.createBitmap(pixels,image.width,image.height,Bitmap.Config.ARGB_8888)
     }
 }

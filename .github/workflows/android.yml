@@ -26,7 +26,7 @@ jobs:
       - name: Připravit a ověřit model
         run: python3 scripts/prepare_model.py
       - name: Testy, kontrola a APK
-        run: bash gradlew :core:test :app:lintDebug :app:assembleDebug --console=plain
+        run: bash gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: RabbitHollow-Field-APK
@@ -38,3 +38,5 @@ jobs:
           path: |
             core/build/reports/tests/test/
             app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/ui-previews/

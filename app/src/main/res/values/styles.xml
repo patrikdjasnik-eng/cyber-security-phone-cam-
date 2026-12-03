@@ -1,9 +1,9 @@
 <resources>
-    <style name="Theme.RabbitHollow" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Theme.RabbitHollow" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#7043BF</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F3F2EF</item>
+        <item name="android:colorAccent">#BB9DF9</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#0C0E12</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

@@ -34,9 +34,15 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
             }
         } finally { input.close() }
     }
-    fun codes(bitmap: Bitmap): List<CodeHit> = Tasks.await(scanner.process(InputImage.fromBitmap(bitmap,0)),5,TimeUnit.SECONDS).mapNotNull { barcode ->
-        val b=barcode.boundingBox ?: return@mapNotNull null
-        CodeHit(barcode.rawValue,formatName(barcode.format),Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()))
+    fun codes(bitmap: Bitmap): List<CodeHit> {
+        // Při timeoutu může ML Kit stále pracovat. Vlastní kopie žije až do dokončení úlohy.
+        val owned=bitmap.copy(Bitmap.Config.ARGB_8888,false)
+        val task=try {scanner.process(InputImage.fromBitmap(owned,0))} catch(e: Exception){owned.recycle();throw e}
+        task.addOnCompleteListener(java.util.concurrent.Executor {it.run()}) {owned.recycle()}
+        return Tasks.await(task,5,TimeUnit.SECONDS).mapNotNull {barcode->
+            val b=barcode.boundingBox ?: return@mapNotNull null
+            CodeHit(barcode.rawValue,formatName(barcode.format),Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()))
+        }
     }
     override fun close() { detector?.close();scanner.close() }
     private fun formatName(format: Int)=when(format) {

@@ -8,14 +8,18 @@ android {
         applicationId = "cz.rabbithollow.field"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk { abiFilters += providers.gradleProperty("targetAbi").orElse("arm64-v8a").get() }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     androidResources { noCompress += "tflite" }
-    buildTypes { release { isMinifyEnabled = false } }
+    buildTypes {
+        debug { applicationIdSuffix = ".preview";resValue("string","app_name","Field Preview") }
+        release { isMinifyEnabled = false }
+    }
+    testOptions { unitTests.isIncludeAndroidResources = true }
 }
 dependencies {
     implementation(project(":core"))
@@ -26,6 +30,9 @@ dependencies {
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mediapipe:tasks-vision:0.10.32")
     implementation("com.google.ar:core:1.50.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
 }
 tasks.register("verifyVehicleModel") {
     val model = layout.projectDirectory.file("src/main/assets/efficientdet_lite0.tflite")
@@ -37,3 +44,9 @@ tasks.register("verifyVehicleModel") {
     }
 }
 tasks.named("preBuild") { dependsOn("verifyVehicleModel") }
+tasks.withType<Test>().configureEach {
+    listOf("https.proxyHost","https.proxyPort","http.proxyHost","http.proxyPort","javax.net.ssl.trustStore").forEach {key->
+        System.getProperty(key)?.let {systemProperty(key,it)}
+    }
+    systemProperty("robolectric.dependency.repo.url","https://repo.maven.apache.org/maven2")
+}
