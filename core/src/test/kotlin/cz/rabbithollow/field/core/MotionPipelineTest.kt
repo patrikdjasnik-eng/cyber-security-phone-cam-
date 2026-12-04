@@ -78,12 +78,13 @@ class MotionPipelineTest {
         val result=tracker.update(listOf(observation(.9).copy(ground=V2(100.0,0.0))),.9).single()
         assertNull(result.speedKmh);assertEquals(SpeedState.UNSTABLE,result.state)
     }
-    @Test fun returningFromOutsideAreaNeedsNewHistory() {
+    @Test fun briefOutsidePausePreservesHistoryButNeverReportsOutsideSpeed() {
         val tracker=VehicleTracker()
         for(i in 0..8)tracker.update(listOf(observation(i*.1)),i*.1)
-        tracker.update(listOf(observation(.9).copy(ground=null)),.9,scaleReady=true)
+        val outside=tracker.update(listOf(observation(.9).copy(ground=null)),.9,scaleReady=true).single()
+        assertNull(outside.speedKmh);assertEquals(SpeedState.OUTSIDE_AREA,outside.state)
         val result=tracker.update(listOf(observation(1.0)),1.0).single()
-        assertNull(result.speedKmh);assertEquals(1,result.samples)
+        assertEquals(5.4,result.speedKmh!!,1e-8);assertEquals(10,result.samples)
     }
     @Test fun diagnosticsDistinguishEmptyDetectionsFromFailuresAndMissingAlignment() {
         val diagnostics=PipelineDiagnostics()

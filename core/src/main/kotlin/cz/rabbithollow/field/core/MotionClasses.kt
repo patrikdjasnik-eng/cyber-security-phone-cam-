@@ -15,7 +15,7 @@ object MotionClasses {
 enum class SpeedState(val short: String,val explanation: String) {
     NEEDS_SCALE("KALIBRACE","Nejdřív kalibruj skutečnou plochu v metrech."),
     OUTSIDE_AREA("MIMO PLOCHU","Spodní bod objektu musí být uvnitř kalibrované plochy."),
-    COLLECTING("SBÍRÁM VZORKY","Čekám na souvislou stopu alespoň 5 snímků a 0,4 s."),
+    COLLECTING("SBÍRÁM VZORKY","Sbírám platné polohy a časový úsek; potřebný počet je uveden u stopy."),
     AMBIGUOUS("NEJASNÁ STOPA","Objekty se překrývají; rychlost mezi nimi nepřenáším."),
     UNSTABLE("NESTABILNÍ","Poloha objektu kolísá; výpočet zatím není spolehlivý."),
     MEASURED("KM/H","Rychlost vypočtena z kalibrovaných poloh a časů.")

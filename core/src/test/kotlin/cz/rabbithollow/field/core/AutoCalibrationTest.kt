@@ -14,7 +14,7 @@ class AutoCalibrationTest {
         val selector=AutoCalibration()
         for(i in 0..7)selector.observe(listOf(ground()),i*.1)
         assertNull(selector.observe(listOf(ground(2)),.8));assertEquals(0.0,selector.progress,1e-8)
-        assertNull(selector.observe(listOf(ground(2)),1.4));assertEquals(0.0,selector.progress,1e-8)
+        assertNull(selector.observe(listOf(ground(2)),2.4));assertEquals(0.0,selector.progress,1e-8)
     }
     @Test fun rejectsTinyFarOrInvalidSurfaces() {
         val selector=AutoCalibration()
@@ -28,11 +28,11 @@ class AutoCalibrationTest {
         for(i in 0..10)selected=selector.observe(listOf(table,ground()),i*.1)
         assertEquals(1,selected)
     }
-    @Test fun heightDriftAndTrackingLossResetTheEstimate() {
+    @Test fun worldOriginCorrectionKeepsThePlaneButTrackingLossResetsProgress() {
         val selector=AutoCalibration()
         for(i in 0..7)selector.observe(listOf(ground()),i*.1)
-        assertNull(selector.observe(listOf(ground().copy(worldHeight=.2)),.8));assertEquals(0.0,selector.progress,1e-8)
-        selector.observe(emptyList(),.9);assertEquals(0.0,selector.progress,1e-8)
+        assertEquals(1,selector.observe(listOf(ground().copy(worldHeight=.2)),.9))
+        selector.observe(emptyList(),1.0);assertEquals(0.0,selector.progress,1e-8)
     }
     @Test fun boundedGroundPatchNeverMeasuresOutsideMappedSurface() {
         val patch=GroundPatch(RoadPlane(V3(0.0,0.0,0.0),V3(0.0,1.0,0.0)),listOf(V2(-2.0,-6.0),V2(2.0,-6.0),V2(2.0,-1.0),V2(-2.0,-1.0)))

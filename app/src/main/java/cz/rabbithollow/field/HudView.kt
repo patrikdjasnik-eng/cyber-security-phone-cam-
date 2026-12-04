@@ -7,7 +7,7 @@ import android.view.*
 import cz.rabbithollow.field.core.*
 import kotlin.math.*
 
-data class HudTarget(val box: Box,val title: String,val subtitle: String,val key: String=title)
+data class HudTarget(val box: Box,val title: String,val subtitle: String,val key: String=title,val groundAvailable: Boolean?=null)
 
 class HudView(context: Context): View(context) {
     var bitmap: Bitmap?=null
@@ -132,6 +132,14 @@ class HudView(context: Context): View(context) {
             val arm=min(18*density,min(rect.width(),rect.height())*.26f)
             bracket(canvas,rect,0x508F65D0,4*density,arm)
             bracket(canvas,rect,Studio.violet,1.7f*density,arm)
+            target.groundAvailable?.let {available->
+                val foot=xy(b.foot,m)
+                if(frame.contains(foot.x.toFloat(),foot.y.toFloat())) {
+                    pen.style=Paint.Style.STROKE;pen.color=if(available)Studio.green else 0xFFE2C18A.toInt();pen.strokeWidth=1.5f*density
+                    canvas.drawCircle(foot.x.toFloat(),foot.y.toFloat(),7*density,pen)
+                    pen.style=Paint.Style.FILL;canvas.drawCircle(foot.x.toFloat(),foot.y.toFloat(),2*density,pen)
+                }
+            }
             // Krátká hloubková hrana tvoří hranatý zaměřovač bez zakrytí objektu.
             pen.color=0x80BB9DF9.toInt();pen.strokeWidth=density
             canvas.drawLine(rect.right,rect.top,rect.right+4*density,rect.top-4*density,pen)

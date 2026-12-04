@@ -131,4 +131,47 @@ class StudioUiTest {
         assertNotEquals(0xFF20252D.toInt(),bitmap.getPixel((corner.x*1000).toInt()+3,(corner.y*800).toInt()))
         assertNull(hud.mapping!!.toImage(V2(.5,.01)));bitmap.recycle()
     }
+    @Test fun diagnosticsCanBeCopiedWithoutImagesOrScanValues() {
+        val controller=Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val activity=controller.get();val root=activity.findViewById<View>(android.R.id.content)
+        find(root,"Provoz")!!.performClick();find(root,"Diagnostika měření")!!.performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val text=activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(text.contains("Field ${BuildConfig.VERSION_NAME}"));assertTrue(text.contains("Metrická plocha:"));assertTrue(text.contains("Dokončené analýzy:"))
+        controller.stop().destroy()
+    }
+    @Test fun footMarkerDistinguishesValidGroundFromAnUnmappedPosition() {
+        val hud=HudView(org.robolectric.RuntimeEnvironment.getApplication()).apply {hint="";mapping=FrameMapping.IDENTITY;labels=false}
+        hud.layout(0,0,400,400)
+        val bitmap=Bitmap.createBitmap(400,400,Bitmap.Config.ARGB_8888)
+        for(available in listOf(true,false)) {
+            hud.targets=listOf(HudTarget(Box(.2,.2,.6,.7),"", "",groundAvailable=available))
+            val canvas=Canvas(bitmap);canvas.drawColor(0xFF20252D.toInt());hud.draw(canvas)
+            assertEquals(if(available)Studio.green else 0xFFE2C18A.toInt(),bitmap.getPixel(160,280))
+        }
+        bitmap.recycle()
+    }
+    @Test fun calibratedMotionReachesTheNativeKmhReadout() {
+        val controller=Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val activity=controller.get();val root=activity.findViewById<View>(android.R.id.content)
+        find(root,"Provoz")!!.performClick();layout(root)
+        val hud=root.findViewWithTag<ViewGroup>("camera-stage").getChildAt(2) as HudView
+        hud.mapping=FrameMapping.IDENTITY
+        MainActivity::class.java.getDeclaredField("metricReady").apply {isAccessible=true}.setBoolean(activity,true)
+        val calibration=RoadCalibration(listOf(V2(.1,.1),V2(.9,.1),V2(.9,.9),V2(.1,.9)),8.0,20.0)
+        val tracker=VehicleTracker();var result=emptyList<TrackedVehicle>()
+        for(i in 0..10) {
+            val time=i*.1;val bottom=.2+time*.12;val box=Box(.4,bottom-.15,.6,bottom)
+            result=tracker.update(listOf(Vehicle(box,"person",.9,calibration.project(box.foot))),time,true)
+        }
+        MainActivity::class.java.getDeclaredMethod("applyVehicles",List::class.java,Double::class.javaPrimitiveType).apply {isAccessible=true}.invoke(activity,result,1.0)
+        fun containsKmh(view: View): Boolean=when(view){is TextView->view.text.toString().contains("10.8 km/h");is ViewGroup->(0 until view.childCount).any {containsKmh(view.getChildAt(it))};else->false}
+        assertTrue("Vypočtená rychlost se musí dostat až do nativního panelu",containsKmh(root))
+        assertTrue(hud.targets.single().title.contains("10.8 km/h"))
+        snapshot(root,"mereni-kmh-test")
+        controller.stop().destroy()
+    }
 }

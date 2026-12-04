@@ -27,6 +27,9 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private val automatic=AutoCalibration()
     private val planeIds=mutableMapOf<Plane,Int>()
     private var nextPlaneId=1
+    private data class PlanePick(val plane: Plane,val pose: Pose,val distance: Double)
+    private var searchingSince: Double?=null
+    @Volatile var diagnosticsText="AR zatím neběželo.";private set
     private val pendingReset=AtomicBoolean(false)
     private var installRequested=false
     var running=false;private set
@@ -34,7 +37,6 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private var w=1;private var h=1
     private var lastTime=0L
     private var lastCamera: V3?=null
-    private var lastAnchor: V3?=null
     private var hadTracking=false
     private var rotation=0
     var shouldAnalyze: ()->Boolean={true}
@@ -61,7 +63,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 @Suppress("DEPRECATION") val display=activity.windowManager.defaultDisplay.rotation*90
                 rotation=(sensor-display+360)%360
             }
-            lastTime=0L;lastCamera=null;lastAnchor=null;hadTracking=false
+            lastTime=0L;lastCamera=null;hadTracking=false
             session!!.resume();surface.onResume()
             running=true
             onState("AUTO AR · zamiř na zem a chvíli telefonem pomalu pohybuj. Hledám metrickou rovinu.")
@@ -70,7 +72,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     }
     fun selectPlane(p: V2) { pendingTap.set(p) }
     fun recalibrate(){pendingReset.set(true)}
-    fun stop() { surface.onPause();session?.pause();running=false;anchor?.detach();anchor=null;selectedPlane=null;lastCamera=null;lastAnchor=null;automatic.reset();planeIds.clear();pendingTap.set(null);pendingReset.set(false)}
+    fun stop() { surface.onPause();session?.pause();running=false;anchor?.detach();anchor=null;selectedPlane=null;lastCamera=null;searchingSince=null;automatic.reset();planeIds.clear();pendingTap.set(null);pendingReset.set(false)}
     fun close() { stop();session?.close();session=null }
     override fun onSurfaceCreated(gl: GL10?,config: EGLConfig?) {
         val ids=IntArray(1);GLES20.glGenTextures(1,ids,0);texture=ids[0]
@@ -87,7 +89,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     }
     override fun onSurfaceChanged(gl: GL10?,width: Int,height: Int) { w=width;h=height }
     private fun invalidateRoad() {
-        anchor?.detach();anchor=null;selectedPlane=null;lastAnchor=null;automatic.reset();onInvalidated()
+        anchor?.detach();anchor=null;selectedPlane=null;lastCamera=null;searchingSince=null;automatic.reset();onInvalidated()
     }
     private fun planeArea(plane: Plane): Double {
         val points=plane.polygon;val count=points.remaining()/2;val offset=points.position()
@@ -122,10 +124,9 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             lastTime=frame.timestamp
             val pose=camera.pose
             val cameraPoint=V3(pose.tx().toDouble(),pose.ty().toDouble(),pose.tz().toDouble())
-            if(lastCamera?.let { (cameraPoint-it).length()>3.0 }==true)invalidateRoad()
-            lastCamera=cameraPoint
             val intrinsic=camera.imageIntrinsics
             val size=intrinsic.imageDimensions
+            val focal=intrinsic.focalLength;val center=intrinsic.principalPoint
             fun rawPoint(p: V2): FloatArray = when(rotation) {
                 90->floatArrayOf((p.y*size[0]).toFloat(),((1-p.x)*size[1]).toFloat())
                 180->floatArrayOf(((1-p.x)*size[0]).toFloat(),((1-p.y)*size[1]).toFloat())
@@ -136,15 +137,43 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 val plane=hit.trackable as? Plane ?: return false
                 return plane.type==Plane.Type.HORIZONTAL_UPWARD_FACING && plane.trackingState==TrackingState.TRACKING && plane.subsumedBy==null && plane.isPoseInPolygon(hit.hitPose)
             }
-            if(selectedPlane?.let {it.trackingState!=TrackingState.TRACKING || it.subsumedBy!=null}==true)invalidateRoad()
+            // Sloučení stejné země do rodičovské roviny není ztráta metrického ukotvení.
+            selectedPlane?.let {p->val parent=p.subsumedBy
+                if(parent!=null && parent.trackingState==TrackingState.TRACKING)selectedPlane=parent
+                else if(p.trackingState!=TrackingState.TRACKING)invalidateRoad()
+            }
             if(anchor==null) {
                 if(planeIds.size>256){planeIds.clear();automatic.reset()}
                 val hits=listOf(.5f to .72f,.28f to .8f,.72f to .8f).flatMap {(x,y)->frame.hitTest(drawWidth*x,drawHeight*y)}.filter(::eligible)
-                val byId=hits.associateBy {hit->planeIds.getOrPut(hit.trackable as Plane){nextPlaneId++}}
-                val candidates=byId.map {(id,hit)->val p=hit.trackable as Plane;PlaneCandidate(id,planeArea(p),cameraPoint.y-p.centerPose.ty(),hit.distance.toDouble(),p.centerPose.ty().toDouble())}
+                // Známá zem může být vedle tří pomocných paprsků. Prohledej i viditelné sledované roviny.
+                val inverse=pose.inverse()
+                val visible=s.getAllTrackables(Plane::class.java).filter {it.type==Plane.Type.HORIZONTAL_UPWARD_FACING && it.trackingState==TrackingState.TRACKING && it.subsumedBy==null}.mapNotNull {p->
+                    val polygon=p.polygon;val count=polygon.remaining()/2;if(count<3)return@mapNotNull null
+                    var x=0f;var z=0f;while(polygon.remaining()>=2){x+=polygon.get();z+=polygon.get()}
+                    val anchorPose=p.centerPose.compose(Pose.makeTranslation(x/count,0f,z/count))
+                    val local=inverse.transformPoint(floatArrayOf(anchorPose.tx(),anchorPose.ty(),anchorPose.tz()))
+                    if(local[2]>=-.1f)return@mapNotNull null
+                    val image=floatArrayOf(local[0]/-local[2]*focal[0]+center[0],-local[1]/-local[2]*focal[1]+center[1]);val screen=FloatArray(2)
+                    frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,image,Coordinates2d.VIEW,screen)
+                    if(screen[0] !in 0f..drawWidth.toFloat() || screen[1] !in drawHeight*.3f..drawHeight.toFloat())return@mapNotNull null
+                    PlanePick(p,anchorPose,kotlin.math.sqrt(local.sumOf {it.toDouble()*it}))
+                }
+                val picks=visible+hits.map {PlanePick(it.trackable as Plane,it.hitPose,it.distance.toDouble())}
+                val byId=picks.associateBy {planeIds.getOrPut(it.plane){nextPlaneId++}}
+                val candidates=byId.map {(id,pick)->val p=pick.plane;PlaneCandidate(id,planeArea(p),cameraPoint.y-p.centerPose.ty(),pick.distance,p.centerPose.ty().toDouble())}
+                val usable=candidates.filter(automatic::accepts)
+                diagnosticsText="Viditelné roviny: ${visible.size}; kandidáti: ${candidates.size}; vhodní: ${usable.size}. "+candidates.take(6).joinToString {"#${it.id}: plocha %.2f m², pod kamerou %.2f m, vzdálenost %.2f m".format(java.util.Locale.ROOT,it.area,it.heightBelowCamera,it.distance)}
                 val chosen=automatic.observe(candidates,frame.timestamp/1e9)?.let {byId[it]}
-                if(chosen!=null){invalidateRoad();anchor=chosen.createAnchor();selectedPlane=chosen.trackable as Plane;onState("AUTO · rovina ukotvena. Ověř fialově vyznačenou zem; klepnutím můžeš vybrat jinou.")}
-                else onState(if(candidates.isEmpty())"Hledám zem · zamiř níž a pomalu telefonem pohybuj. Rovný povrch musí mít viditelnou strukturu."else "Stabilizuji automatickou kalibraci · ${(automatic.progress*100).toInt()} %")
+                if(chosen!=null){invalidateRoad();anchor=chosen.plane.createAnchor(chosen.pose);selectedPlane=chosen.plane;onState("AUTO · rovina ukotvena. Ověř fialově vyznačenou zem; klepnutím můžeš vybrat jinou.")}
+                else {
+                    val now=frame.timestamp/1e9;if(searchingSince==null)searchingSince=now
+                    val help=if(now-searchingSince!!>10)" Zem zatím nezaměřena; zamiř na strukturovanou plochu před sebou, nebo použij Ruční."else " Zamiř níž a pomalu telefonem pohybuj."
+                    onState(when {
+                        candidates.isEmpty()->"AR sleduje telefon · zemi hledám (${visible.size} viditelných rovin).$help"
+                        usable.isEmpty()->"AR našlo plochy, zatím žádnou vhodnou zem. Zkus větší a bližší plochu; případně Ruční."
+                        else->"Stabilizuji kalibraci · ${(automatic.progress*100).toInt()} % · ${usable.size} vhodných ploch${if(now-searchingSince!!>10)". Sleduj chvíli stejnou zem; případně použij Ruční."else ""}"
+                    })
+                }
             }
             pendingTap.getAndSet(null)?.let { tap ->
                 val screen=FloatArray(2)
@@ -155,12 +184,10 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             }
             val a=anchor?.takeIf { it.trackingState==TrackingState.TRACKING }
             if(anchor!=null && a==null)invalidateRoad()
-            val ap=a?.pose
-            val origin=ap?.let { V3(it.tx().toDouble(),it.ty().toDouble(),it.tz().toDouble()) }
-            if(origin!=null && lastAnchor?.let { (origin-it).length()>0.05 }==true) {
-                invalidateRoad();onState("AR mapa se posunula. Znovu vyber vozovku.")
-            } else if(origin!=null)lastAnchor=origin
             val currentAnchor=anchor?.takeIf { it.trackingState==TrackingState.TRACKING }?.pose
+            val relativeCamera=currentAnchor?.inverse()?.transformPoint(floatArrayOf(pose.tx(),pose.ty(),pose.tz()))?.let {V3(it[0].toDouble(),it[1].toDouble(),it[2].toDouble())}
+            if(relativeCamera!=null && lastCamera?.let {(relativeCamera-it).length()>3.0}==true){invalidateRoad();onState("AR poloha skokově změněna vůči ukotvení · zaměřuji znovu.");return}
+            lastCamera=relativeCamera
             val plane=currentAnchor?.let {
                 val n=it.getTransformedAxis(1,1f)
                 RoadPlane(V3(it.tx().toDouble(),it.ty().toDouble(),it.tz().toDouble()),V3(n[0].toDouble(),n[1].toDouble(),n[2].toDouble()))
@@ -168,8 +195,11 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             val worldVertices=selectedPlane?.let {p->val polygon=p.polygon;buildList {
                 while(polygon.remaining()>=2){val q=p.centerPose.transformPoint(floatArrayOf(polygon.get(),0f,polygon.get()));add(V3(q[0].toDouble(),q[1].toDouble(),q[2].toDouble()))}
             }}.orEmpty()
-            val patch=plane?.takeIf {worldVertices.size>=3}?.let {GroundPatch(it,worldVertices.map {v->V2(v.x,v.z)})}
-            val focal=intrinsic.focalLength;val center=intrinsic.principalPoint
+            val reference=currentAnchor?.let {a->
+                val x=a.getTransformedAxis(0,1f);val z=a.getTransformedAxis(2,1f)
+                PlaneReference(V3(a.tx().toDouble(),a.ty().toDouble(),a.tz().toDouble()),V3(x[0].toDouble(),x[1].toDouble(),x[2].toDouble()),V3(z[0].toDouble(),z[1].toDouble(),z[2].toDouble()))
+            }
+            val patch=plane?.takeIf {worldVertices.size>=3}?.let {GroundPatch(it,worldVertices.map {v->V2(v.x,v.z)},reference)}
             val projection: ((V2)->V2?)?=patch?.let { ground -> { p: V2 ->
                 val px=rawPoint(p)
                 val r=pose.rotateVector(floatArrayOf((px[0]-center[0])/focal[0],-(px[1]-center[1])/focal[1],-1f))

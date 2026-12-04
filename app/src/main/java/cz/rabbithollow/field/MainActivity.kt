@@ -346,6 +346,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)control(button("Povolit kameru",true){permissionRequested=false;startCamera()},136)
             control(iconButton(if(paused)"play"else "pause",if(paused)"Pokračovat v analýze"else "Pozastavit analýzu",paused){paused=!paused;epoch.incrementAndGet();tracker.reset();hud.targets=emptyList();lastScheduled=0;renderTool()})
             if(tool==Tool.SPEED)control(button(if(moving)"Zaměřit AR"else "Kalibrace",if(moving)!metricReady else calibration==null){calibrationDialog()},96)
+            if(tool==Tool.SPEED && moving)control(button("Ruční"){changeMotion(false)},64)
             control(iconButton("export","Exportovat CSV"){exportCsv()})
             if(!moving || tool==Tool.SCAN) {
                 control(iconButton("minus","Oddálit na minimum"){changeZoom(0f)})
@@ -492,7 +493,8 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         }
     }
     private fun applyVehicles(vehicles: List<TrackedVehicle>,time: Double) {
-        hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"#${t.id}  ${t.speedKmh?.let { "%.1f km/h".format(Locale.ROOT,it) } ?: t.state.short}","${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}") }
+        diagnostics.measurements(vehicles,time,metricReady)
+        hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"#${t.id}  ${t.speedKmh?.let { "%.1f km/h".format(Locale.ROOT,it) } ?: t.state.short}","${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}",groundAvailable=if(metricReady)t.vehicle.ground!=null else null) }
         hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate();metric.text="${vehicles.size}"
         subtitle.text="${vehicles.count { it.speedKmh!=null }} s odhadem rychlosti"
         rows.removeAllViews()
@@ -500,7 +502,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         vehicles.take(8).forEach { t ->
             val row=stack().apply {setPadding(0,dp(8),0,dp(8))}
             row.addView(mono("#${t.id}  ${t.speedKmh?.let { "%.1f km/h".format(Locale.ROOT,it) } ?: t.state.short}",14f))
-            row.addView(text("${MotionClasses.name(t.vehicle.label)} · ${t.samples} vzorků · %.1f s".format(Locale.ROOT,t.spanSeconds),10f,muted))
+            row.addView(text("${MotionClasses.name(t.vehicle.label)} · ${t.samples}/${t.requiredSamples} poloh · %.1f s${if(t.lowFps)" · nízké FPS"else ""}".format(Locale.ROOT,t.spanSeconds),10f,muted))
             if(t.speedKmh==null)row.addView(text(t.state.explanation,10f,muted).apply {setPadding(0,dp(4),0,0)})
             rows.addView(row)
             if(t.speedKmh!=null && time-(lastSpeedSaved[t.id] ?: Double.NEGATIVE_INFINITY)>=1 && speedRows.size<5000) {
@@ -512,10 +514,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             hud.mapping==null || !metricReady -> updateMeasurementHint()
             vehicles.isEmpty()->updateMeasurementHint("Model běží · bez detekce","Zamiř na osobu, kolo nebo vozidlo s viditelným spodním okrajem.")
             vehicles.any {it.state==SpeedState.MEASURED}->updateMeasurementHint("Měření aktivní · orientační km/h","Kalibrovaná stopa · ${vehicles.count {it.speedKmh!=null}} z ${vehicles.size} objektů s rychlostí")
-            vehicles.all {it.state==SpeedState.OUTSIDE_AREA}->updateMeasurementHint("Objekty mimo měřenou plochu",SpeedState.OUTSIDE_AREA.explanation)
+            vehicles.all {it.state==SpeedState.OUTSIDE_AREA}->updateMeasurementHint("Nohy / kola mimo fialovou plochu","Oranžový bod ukazuje místo měření. Nejdřív zmapuj zem v trase objektu; pro km/h musí být bod uvnitř plochy.")
             vehicles.any {it.state==SpeedState.UNSTABLE}->updateMeasurementHint("Nestabilní stopa",SpeedState.UNSTABLE.explanation)
             vehicles.any {it.state==SpeedState.AMBIGUOUS}->updateMeasurementHint("Překrývající se objekty",SpeedState.AMBIGUOUS.explanation)
-            else->updateMeasurementHint("Sbírám vzorky · ${vehicles.maxOf {it.samples}}/5","Stejný objekt musí zůstat v měřené ploše a mít souvislou stopu alespoň 0,4 s.")
+            else->updateMeasurementHint("Sbírám platné polohy · ${vehicles.maxOf {it.samples}}/${vehicles.maxOf {it.requiredSamples}}","Krátký výpadek polohy měření pozastaví. Při nízkých FPS sbírám delší časový úsek.")
         }
     }
     private fun updateMeasurementHint(title: String?=null,detail: String?=null) {
@@ -533,15 +535,16 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             moving && !metricReady->arStatus
             !moving && calibration==null->"Detekce funguje i bez kalibrace; pro km/h nastav skutečné rozměry plochy."
             hud.mapping==null->"Detekce pokračuje. Rámečky a kalibrace čekají na převod souřadnic; viz diagnostika."
-            else->"Rychlost se počítá z alespoň 5 poloh uvnitř plochy."
+            else->"Rychlost se počítá z platných poloh; potřebný počet vidíš u každé stopy."
         }
         measurementHint?.text="$headline\n$explanation"
         hud.measurementNote=headline;hud.postInvalidate();setStatus(explanation)
     }
     private fun diagnosticsDialog() {
-        val report="Field ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\nAndroid ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT}\nRežim: ${if(moving)"automatická kalibrace / AR"else "pevná kamera"}\nKamera: ${if(latestCamera.running && !moving)"běží"else if(moving)"viz stav AR pod obrazem"else "čeká / není otevřená"}\nNáhled: ${latestCamera.preview}\nAnalýza: ${latestCamera.analysis}\nZarovnání nyní: ${if(hud.mapping!=null)"ano"else "ne"}\nMetrická plocha: ${if(if(moving)metricReady else calibration!=null)"nastavena"else "chybí"}\n\n${diagnostics.snapshot().text()}\n\nPodporované objekty: osoba, jízdní kolo, auto, motocykl, autobus, nákladní auto. Když přibývají analýzy bez detekcí, zkus větší a lépe osvětlený objekt. Při chybě opiš její text."
+        val report="Field ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\nAndroid ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT}\nRežim: ${if(moving)"automatická kalibrace / AR"else "pevná kamera"}\nStav AR: ${if(moving)arStatus else "nepoužívá se"}\nAR plochy: ${if(moving)ar?.diagnosticsText ?: "čekám" else "nepoužívá se"}\nKamera: ${if(latestCamera.running && !moving)"běží"else if(moving)"viz stav AR pod obrazem"else "čeká / není otevřená"}\nNáhled: ${latestCamera.preview}\nAnalýza: ${latestCamera.analysis}\nZarovnání nyní: ${if(hud.mapping!=null)"ano"else "ne"}\nMetrická plocha: ${if(if(moving)metricReady else calibration!=null)"nastavena"else "chybí"}\n\n${diagnostics.snapshot().text()}\n\nPodporované objekty: osoba, jízdní kolo, auto, motocykl, autobus, nákladní auto. Když přibývají analýzy bez detekcí, zkus větší a lépe osvětlený objekt. Při chybě opiš její text."
         val view=text(report,13f).apply {setPadding(dp(22),dp(12),dp(22),dp(18));setTextIsSelectable(true)}
-        AlertDialog.Builder(this).setTitle("Diagnostika měření").setView(ScrollView(this).apply {addView(view)}).setPositiveButton("Zavřít",null).show()
+        AlertDialog.Builder(this).setTitle("Diagnostika měření").setView(ScrollView(this).apply {addView(view)}).setPositiveButton("Zavřít",null)
+            .setNeutralButton("Kopírovat"){_,_->getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Diagnostika Field",report));setStatus("Diagnostika zkopírována; neobsahuje snímky ani čárové kódy.")}.show()
     }
     private fun clearSpeedReadout() {if(tool==Tool.SPEED && ::rows.isInitialized){rows.removeAllViews();metric.text="—";subtitle.text="čekám na nové platné měření"}}
     private fun invalidateCalibration() {

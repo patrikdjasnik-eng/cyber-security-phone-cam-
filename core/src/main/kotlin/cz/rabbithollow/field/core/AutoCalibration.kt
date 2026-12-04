@@ -9,14 +9,19 @@ class AutoCalibration {
     private var candidate: PlaneCandidate?=null
     private var since=0.0;private var last=Double.NEGATIVE_INFINITY;private var samples=0
     var progress=0.0;private set
+    fun accepts(c: PlaneCandidate)=c.area.isFinite() && c.area>=.25 && c.heightBelowCamera in .45..3.0 && c.distance in .3..15.0 && c.worldHeight.isFinite()
     fun reset(){candidate=null;since=0.0;last=Double.NEGATIVE_INFINITY;samples=0;progress=0.0}
     fun observe(candidates: List<PlaneCandidate>,time: Double): Int? {
         if(!time.isFinite() || time<=last)return null
         val gap=time-last;last=time
-        val choice=candidates.filter {it.area.isFinite() && it.area>=.75 && it.heightBelowCamera in .45..3.0 && it.distance in .3..15.0 && it.worldHeight.isFinite()}
-            .sortedWith(compareByDescending<PlaneCandidate>{it.heightBelowCamera}.thenByDescending {it.area}).firstOrNull()
+        val eligible=candidates.filter(::accepts)
+        val best=eligible.sortedWith(compareByDescending<PlaneCandidate>{it.heightBelowCamera}.thenByDescending {it.area}).firstOrNull()
+        // Dvě části stejné země nesmějí při centimetrovém kolísání střídat kandidáta každý snímek.
+        val retained=eligible.firstOrNull {it.id==candidate?.id}
+        val choice=retained?.takeIf {best!=null && best.heightBelowCamera-it.heightBelowCamera<.25} ?: best
         if(choice==null){candidate=null;samples=0;progress=0.0;return null}
-        if(gap>.3 || candidate?.id!=choice.id || abs(candidate!!.worldHeight-choice.worldHeight)>.08) {
+        // Globální výška se při zpřesňování AR mapy může změnit spolu s kamerou; není to změna země.
+        if(gap>1.2 || candidate?.id!=choice.id) {
             candidate=choice;since=time;samples=1;progress=0.0;return null
         }
         samples++;progress=min(((time-since)/.8).coerceIn(0.0,1.0),samples/6.0)
@@ -24,10 +29,15 @@ class AutoCalibration {
     }
 }
 
+/** Metrické souřadnice vůči témuž ukotvení přežijí společnou opravu AR mapy. Osy jsou jednotkové. */
+data class PlaneReference(val origin: V3,val axisX: V3,val axisZ: V3) {
+    fun coordinates(point: V3): V2 {val relative=point-origin;return V2(relative.dot(axisX),relative.dot(axisZ))}
+}
+
 /** Neměnný snímek skutečně zmapované AR plochy, bezpečný i mimo vlákno kamery. */
-class GroundPatch(val plane: RoadPlane,polygon: List<V2>) {
+class GroundPatch(val plane: RoadPlane,polygon: List<V2>,val reference: PlaneReference?=null) {
     val polygon=polygon.toList()
-    fun project(camera: V3,ray: V3): V2? = plane.intersect(camera,ray)?.let {p->V2(p.x,p.z).takeIf {contains(it)}}
+    fun project(camera: V3,ray: V3): V2? = plane.intersect(camera,ray)?.takeIf {p->contains(V2(p.x,p.z))}?.let {p->reference?.coordinates(p) ?: V2(p.x,p.z)}
     fun contains(p: V2): Boolean {
         if(!p.finite() || polygon.size<3)return false
         var inside=false
