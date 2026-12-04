@@ -4,14 +4,16 @@ Nativní pracovní APK pro Android: provoz, sklad a prověření vozidel. Rozhra
 
 **Verze 0.2:** grafitové rozhraní s nativními ikonami, sbalitelným panelem a celou obrazovkou. CameraX má vlastní GPU náhled s požadovaným rozlišením 1920 × 1080; skutečná volba telefonu se zobrazuje v záhlaví. Analýza běží odděleně: 1280 × 720, případně 1920 × 1080 pro detail štítků, s hardwarovým fallbackem. Rámečky se převádějí mezi souřadnicemi obou streamů. Klepnutí ostří a měří světlo, dva prsty přibližují, nastavení nabízí expozici, mřížku a popisky. ARCore také kreslí přímo z kamerové textury; analytický obraz se převádí z YUV bez JPEG. Výkon a ostření vyžadují ověření na fyzickém telefonu.
 
-Vývojová APK má balíček `cz.rabbithollow.field.preview` a název **Field Preview**. Instaluje se vedle první verze a nemaže její evidenci.
+**Verze 0.3:** přidává detekci osob a jízdních kol, převod souřadnic přes senzor a analýzu i při dočasně chybějícím zarovnání náhledu. V takovém případě rámečky a výběr kalibrace čekají na správný převod. Každá stopa ukazuje důvod chybějící rychlosti: kalibrace, mimo plochu, sběr vzorků, překrytí nebo nestabilita. „Diagnostika měření“ rozlišuje snímky kamery, dokončené analýzy, nulové detekce a konkrétní chyby. Asociace stop porovnává všechny kandidáty současně a při nejednoznačnosti zahodí rychlost.
+
+Vývojová APK má balíček `cz.rabbithollow.field.preview` a název **Field Preview**. Se stejným podpisovým klíčem aktualizuje verzi 0.2 a zachovává její evidenci; vedle první verze se instaluje samostatně.
 
 - **Sklad:** více čárových/QR kódů v jednom záběru, trvalá místní evidence unikátních hodnot, CSV, rozbor podporovaných GS1 AI, místní katalog zboží a evidence tiskáren. Stejný EAN na dvou kusech je jedna unikátní hodnota, ne automaticky dva kusy. ML Kit čte Data Matrix pouze uprostřed obrazu, jeden na snímek.
-- **Provoz / pevná kamera:** EfficientDet Lite0 pro auta, autobusy, nákladní auta a motocykly; vlastní ID, převod roviny vozovky z obrazu do metrů, rychlost z reálných časů snímků. Telefon upevni, zadej skutečnou šířku/délku obdélníku a označ čtyři rohy po obvodu. Měří se jen uvnitř této plochy. Zoom, objektiv, přerušení kamery nebo zjištěný pohyb kalibraci zruší. Samotné IMU neumí zachytit každé posunutí telefonu.
+- **Provoz / pevná kamera:** EfficientDet Lite0 pro osoby, jízdní kola, auta, autobusy, nákladní auta a motocykly; vlastní ID, převod roviny země z obrazu do metrů, rychlost z reálných časů snímků. Telefon upevni, zadej skutečnou šířku/délku obdélníku a označ čtyři rohy po obvodu. Měří se jen uvnitř této plochy, podle spodního středu objektu (nohy/kola). Potřeba je alespoň 5 souvislých vzorků a 0,4 s; zobrazená rychlost je průměr z okna nejvýše 2 s. Bez kalibrace funguje detekce, ale km/h se nevymýšlí. Zoom, objektiv, přerušení kamery nebo zjištěný pohyb kalibraci zruší. Samotné IMU neumí zachytit každé posunutí telefonu.
 - **Provoz / pohyb:** experimentální ARCore sledování pohybu kamery, ukotvení roviny vozovky a průsečíky paprsků ve světových metrech. Před měřením vyber nalezenou vozovku klepnutím. Ztráta AR sledování vyžaduje nové ukotvení. Rovina musí odpovídat silnici; vzdálené objekty, zakrytí kol, drift, sklo a členitá silnice mohou měření znehodnotit. Nejde o ověřený policejní rychloměr. Nord 4 podporuje ARCore, ale existuje [hlášení problémů s OxygenOS 16](https://github.com/google-ar/arcore-android-sdk/issues/1791).
 - **Vozidlo:** nepřipojený HTTPS konektor podle VIN/SPZ, oddělení nenalezeného záznamu od chyby, místní cache výpisů. Žádné smyšlené registry ani automatické přístupy do Cebia. Skutečná data a oprávnění poskytuje připojený systém.
 
-**Offline:** model detekce aut i model čtení kódů jsou uvnitř APK. Kamera, kalibrované výpočty, místní katalog a CSV fungují bez internetu. Pohyblivý režim vyžaduje předem nainstalované/aktualizované Služby Google Play pro AR a ověření na konkrétním telefonu. Nová historie vozidla a nové cenové údaje vyžadují internet; uložené karty mají datum načtení.
+**Offline:** model detekce osob/vozidel i model čtení kódů jsou uvnitř APK. Kamera, kalibrované výpočty, místní katalog a CSV fungují bez internetu. Pohyblivý režim vyžaduje předem nainstalované/aktualizované Služby Google Play pro AR a ověření na konkrétním telefonu. Nová historie vozidla a nové cenové údaje vyžadují internet; uložené karty mají datum načtení.
 
 **Zboží:** ručně evidovaný výrobce/dodavatel/distribuce mají vlastní zdroj. Tlačítko „Dohledat online“ načítá dostupné potraviny z [Open Food Facts](https://world.openfoodfacts.org/) a jednotlivá cenová hlášení z [Open Prices](https://prices.openfoodfacts.org/) (ODbL, komunitní data). Značka není automaticky výrobce, prodejní země není distribuční cesta. Ceny z různých měn či jednotek se neslévají v domnělou tržní cenu. Starší cache se při chybě zdroje zachová.
 
@@ -29,6 +31,8 @@ python scripts/prepare_model.py
 Windows: `python scripts/prepare_model.py`, potom `gradlew.bat :core:test :app:lintDebug :app:assembleDebug`.
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`. Instalace: `adb install -r app/build/outputs/apk/debug/app-debug.apk`. APK je vývojová, automaticky podepsaná debug klíčem. Kamera se používá pouze při otevření skeneru nebo provozu; aplikace nemá službu běžící na pozadí. Katalogy/etikety jsou v soukromé SQLite databázi, export pouze do uživatelem vybraného souboru.
+
+Volitelná kontrola skutečného detektoru na vlastních fotografiích: s Python balíčky `mediapipe==0.10.32 Pillow numpy` spusť `python scripts/verify_motion_model.py --case auto.jpg car --case lide.jpg person`. Fotografie zůstávají místní. Jde o ověření modelu na CPU, nikoli kamery nebo přesnosti rychlosti na telefonu.
 
 ## Konektor vozidel
 

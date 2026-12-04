@@ -21,14 +21,14 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
     fun vehicles(bitmap: Bitmap): List<Vehicle> {
         if(detector==null)detector=ObjectDetector.createFromOptions(context,ObjectDetector.ObjectDetectorOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").build())
-            .setRunningMode(RunningMode.IMAGE).setMaxResults(30).setScoreThreshold(0.45f)
-            .setCategoryAllowlist(listOf("car","truck","bus","motorcycle")).build())
+            .setRunningMode(RunningMode.IMAGE).setMaxResults(50).setScoreThreshold(0.30f).build())
         // MPImage spravuje životnost svého bitmapového kontejneru; náhled má vlastní kopii.
         val inferenceBitmap=bitmap.copy(Bitmap.Config.ARGB_8888,false)
         val input=BitmapImageBuilder(inferenceBitmap).build()
         try {
             return detector!!.detect(input).detections().mapNotNull { detection ->
                 val category=detection.categories().maxByOrNull { it.score() } ?: return@mapNotNull null
+                if(!MotionClasses.accepts(category.categoryName()))return@mapNotNull null
                 val b=detection.boundingBox()
                 Vehicle(Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()),category.categoryName(),category.score().toDouble(),null)
             }

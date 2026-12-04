@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.util.Size
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.OutputTransform
 import cz.rabbithollow.field.core.*
@@ -41,6 +42,8 @@ class StudioUiTest {
         assertNotNull(find(root,"Kvalita kamery a expozice"));assertNotNull(find(root,"Celá obrazovka"))
         snapshot(root,"sklad")
         find(root,"Provoz")!!.performClick();snapshot(root,"provoz")
+        assertTrue((find(root,"Stav měření") as TextView).text.contains("Chybí kalibrace"))
+        assertNotNull(find(root,"Nastavit měřenou plochu"));assertNotNull(find(root,"Diagnostika měření"))
         find(root,"Vozidlo")!!.performClick();snapshot(root,"vozidlo")
         controller.stop().destroy()
     }

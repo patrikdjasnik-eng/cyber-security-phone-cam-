@@ -8,3 +8,5 @@ local.properties
 *.keystore
 .env*
 app/src/main/assets/*.tflite
+__pycache__/
+*.py[cod]

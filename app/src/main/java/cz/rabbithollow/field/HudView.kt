@@ -31,6 +31,7 @@ class HudView(context: Context): View(context) {
     var grid=false
     var labels=true
     var paused=false
+    var measurementNote=""
     var hint="ZAMIŘ NA ŠTÍTKY"
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
     private val path=Path()
@@ -79,7 +80,7 @@ class HudView(context: Context): View(context) {
             corners.forEachIndexed {i,p->val q=xy(p,m);canvas.drawCircle(q.x.toFloat(),q.y.toFloat(),4*density,pen);canvas.drawText("${i+1}",q.x.toFloat()+8*density,q.y.toFloat()-8*density,pen)}
         }
         var used=0
-        if(!paused && now-targetTime<=500)targets.take(30).forEach {target->
+        if(!paused && mapping!=null && now-targetTime<=500)targets.take(30).forEach {target->
             val old=previous[target.key]
             val t=((now-changedAt)/90f).coerceIn(0f,1f).toDouble()
             val b=if(old!=null && (old.center-target.box.center).length()<.12)Box(old.left+(target.box.left-old.left)*t,old.top+(target.box.top-old.top)*t,old.right+(target.box.right-old.right)*t,old.bottom+(target.box.bottom-old.bottom)*t)else target.box
@@ -119,6 +120,19 @@ class HudView(context: Context): View(context) {
             pen.typeface=medium;pen.textSize=10*density;pen.color=0xBBD8DEEA.toInt();pen.style=Paint.Style.FILL
             if(label.isNotBlank())canvas.drawText(label,frame.left+21*density,frame.bottom-22*density,pen)
         }
+        if(measurementNote.isNotBlank()) {
+            pen.typeface=medium;pen.textSize=12*density;pen.style=Paint.Style.FILL
+            var label=measurementNote.take(62)
+            val available=(width-48*density).coerceAtLeast(0f)
+            if(pen.measureText(label)>available) {
+                while(label.isNotEmpty() && pen.measureText("$label…")>available)label=label.dropLast(1)
+                label+="…"
+            }
+            val w=pen.measureText(label)+24*density
+            pill.set(12*density,12*density,12*density+w,47*density)
+            pen.color=0xE524202F.toInt();canvas.drawRoundRect(pill,6*density,6*density,pen)
+            pen.color=Studio.violet;canvas.drawText(label,24*density,35*density,pen)
+        }
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if(event.actionMasked==MotionEvent.ACTION_DOWN)pinched=false
@@ -128,7 +142,7 @@ class HudView(context: Context): View(context) {
             val viewPoint=V2(event.x/width.toDouble(),event.y/height.toDouble())
             val visible=viewport?.let {viewPoint.x in it.left..it.right && viewPoint.y in it.top..it.bottom} ?: true
             val p=if(visible)currentMapping().toImage(viewPoint)else null
-            if(p!=null)if(pointMode)onPoint?.invoke(p)else onFocus?.invoke(event.x,event.y)
+            if(p!=null)if(pointMode){if(mapping!=null)onPoint?.invoke(p)}else onFocus?.invoke(event.x,event.y)
         }
         return true
     }

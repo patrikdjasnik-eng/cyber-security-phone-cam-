@@ -41,6 +41,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
     var quality=CameraQuality.BALANCED;private set
     var barcodeMode=true
     var shouldAnalyze: ()->Boolean={true}
+    var diagnostics: PipelineDiagnostics?=null
     init {view.implementationMode=PreviewView.ImplementationMode.COMPATIBLE;view.scaleType=PreviewView.ScaleType.FIT_CENTER}
     private fun publish(next: CameraStatus) {status=next;onState(next)}
     private fun equivalent(info: CameraInfo): Float {
@@ -67,7 +68,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
                     mainEquivalent=equivalent(default)
                     lensIndex=lenses.indexOfFirst {Camera2CameraInfo.from(it).cameraId==selectedLensId}.takeIf {it>=0} ?: lenses.indexOf(default)
                     bind()
-                } catch(_:Exception){onMessage("Kameru se nepodařilo otevřít. Zkontroluj oprávnění a jiné aplikace.")}
+                } catch(e: Exception){diagnostics?.failure("Kamera: ${e.javaClass.simpleName}: ${e.message.orEmpty()}");onMessage("Kameru se nepodařilo otevřít. Zkontroluj oprávnění a diagnostiku.")}
             },main)
         }
     }
@@ -89,28 +90,34 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
             var reserved=false
             var bitmap: Bitmap?=null
             try {
+                if(version!=generation)return@setAnalyzer
+                diagnostics?.capture()
                 val now=SystemClock.elapsedRealtime()
                 if(version!=generation || !shouldAnalyze() || now-lastAnalysis<quality.intervalMs || !inFlight.compareAndSet(false,true))return@setAnalyzer
                 reserved=true;lastAnalysis=now
-                val source=factory.getOutputTransform(image)
+                val source=runCatching {factory.getOutputTransform(image)}.getOrNull()
+                val sensorToBuffer=Matrix(image.imageInfo.sensorToBufferTransformMatrix)
+                val rawWidth=image.width;val rawHeight=image.height
                 val raw=image.toBitmap();val rotation=image.imageInfo.rotationDegrees
                 val result=if(rotation==0)raw else Bitmap.createBitmap(raw,0,0,raw.width,raw.height,Matrix().apply {postRotate(rotation.toFloat())},true).also {if(it!==raw)raw.recycle()}
                 bitmap=result
                 val time=image.imageInfo.timestamp/1e9
                 view.post framePost@{
                     if(version!=generation){result.recycle();inFlight.set(false);return@framePost}
-                    val target=view.outputTransform
-                    if(target==null || view.width==0 || view.height==0){result.recycle();inFlight.set(false);return@framePost}
-                    try {
-                        val points=floatArrayOf(0f,0f,result.width.toFloat(),0f,0f,result.height.toFloat())
-                        CoordinateTransform(source,target).mapPoints(points)
-                        val mapping=FrameMapping.fromPoints(V2(points[0]/view.width.toDouble(),points[1]/view.height.toDouble()),
+                    val direct=runCatching {view.sensorToViewTransform?.let {CameraGeometry.fromSensor(sensorToBuffer,it,rawWidth,rawHeight,rotation,view.width,view.height)}}.getOrNull()
+                    val mapping=direct ?: runCatching {
+                        val target=view.outputTransform ?: return@runCatching null
+                        if(source==null || view.width==0 || view.height==0)return@runCatching null
+                        val points=floatArrayOf(0f,0f,result.width.toFloat(),0f,0f,result.height.toFloat());CoordinateTransform(source,target).mapPoints(points)
+                        FrameMapping.fromPoints(V2(points[0]/view.width.toDouble(),points[1]/view.height.toDouble()),
                             V2(points[2]/view.width.toDouble(),points[3]/view.height.toDouble()),V2(points[4]/view.width.toDouble(),points[5]/view.height.toDouble()))
-                        val frame=CameraFrame(result,time,mapping,finished={inFlight.set(false)})
-                        try {onFrame(frame)} catch(_:Exception){frame.close();onMessage("Snímek se nepodařilo zpracovat.")}
-                    } catch(_:Exception){result.recycle();inFlight.set(false);onMessage("Čekám na zarovnání náhledu a detekce.")}
+                    }.getOrNull()
+                    // Chybějící zarovnání skryje rámečky, ale nesmí zablokovat samotný detektor.
+                    diagnostics?.deliver(mapping!=null)
+                    val frame=CameraFrame(result,time,mapping,finished={inFlight.set(false)})
+                    try {onFrame(frame)} catch(e: Exception){frame.close();diagnostics?.failure(e.javaClass.simpleName+": "+e.message);onMessage("Snímek se nepodařilo zpracovat. Otevři diagnostiku.")}
                 }
-            } catch(_:Exception){bitmap?.recycle();if(reserved)inFlight.set(false);activity.runOnUiThread {onMessage("Analýza snímku byla přerušena.")}}
+            } catch(e: Exception){bitmap?.recycle();if(reserved)inFlight.set(false);diagnostics?.failure(e.javaClass.simpleName+": "+e.message);activity.runOnUiThread {onMessage("Analýza snímku byla přerušena. Otevři diagnostiku.")}}
             finally {image.close()}
         }
         camera?.cameraInfo?.zoomState?.removeObservers(activity)
