@@ -6,6 +6,8 @@ Nativní pracovní APK pro Android: provoz, sklad a prověření vozidel. Rozhra
 
 **Verze 0.3:** přidává detekci osob a jízdních kol, převod souřadnic přes senzor a analýzu i při dočasně chybějícím zarovnání náhledu. V takovém případě rámečky a výběr kalibrace čekají na správný převod. Každá stopa ukazuje důvod chybějící rychlosti: kalibrace, mimo plochu, sběr vzorků, překrytí nebo nestabilita. „Diagnostika měření“ rozlišuje snímky kamery, dokončené analýzy, nulové detekce a konkrétní chyby. Asociace stop porovnává všechny kandidáty současně a při nejednoznačnosti zahodí rychlost.
 
+**Verze 0.3.1:** telefon používá orientaci na výšku. Kamera je nahoře, posuvný panel výsledků pod ní a přepínání Sklad / Provoz / Vozidlo dole. Panel lze sbalit pro větší náhled; nastavení kamery i návrat z celé obrazovky jsou dostupné mimo posuvnou lištu. Formulář vozidla a výpis používají jednu stránku přes celou šířku. Zobrazení celého obrazu bez ořezu zůstává zachované.
+
 Vývojová APK má balíček `cz.rabbithollow.field.preview` a název **Field Preview**. Se stejným podpisovým klíčem aktualizuje verzi 0.2 a zachovává její evidenci; vedle první verze se instaluje samostatně.
 
 - **Sklad:** více čárových/QR kódů v jednom záběru, trvalá místní evidence unikátních hodnot, CSV, rozbor podporovaných GS1 AI, místní katalog zboží a evidence tiskáren. Stejný EAN na dvou kusech je jedna unikátní hodnota, ne automaticky dva kusy. ML Kit čte Data Matrix pouze uprostřed obrazu, jeden na snímek.

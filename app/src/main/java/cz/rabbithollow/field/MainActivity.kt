@@ -59,6 +59,8 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private lateinit var previewView: PreviewView
     private lateinit var rail: LinearLayout
     private lateinit var topbar: LinearLayout
+    private lateinit var inspectorControl: TextView
+    private lateinit var immersiveControl: TextView
     private lateinit var inspectorScroll: ScrollView
     private lateinit var cameraMeta: TextView
     private lateinit var zoomText: TextView
@@ -77,7 +79,6 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private lateinit var controls: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var vehicleMain: LinearLayout
-    private lateinit var vehicleScroll: ScrollView
     private val navs=mutableMapOf<Tool,StudioNav>()
     private val scans=linkedMapOf<String,SavedScan>()
     private val speedRows=mutableListOf<Array<String>>()
@@ -168,31 +169,23 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             v.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets
         }
-        topbar=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(18),0,dp(14),0)}
+        topbar=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(16),0,dp(8),0)}
         topbar.addView(text("RH",17f,purple,true).apply {setPadding(0,0,dp(10),0)})
         topbar.addView(text("FIELD",15f,ink,true).apply {letterSpacing=.15f})
-        topbar.addView(text("  /  PRACOVNÍ OPTIKA",9f,muted,true).apply {letterSpacing=.1f},LinearLayout.LayoutParams(0,-2,1f))
-        topbar.addView(text("●  LOKÁLNÍ ANALÝZA",9f,Studio.green,true))
-        topbar.addView(iconButton("panel","Sbalit panel výsledků") {toggleInspector()},LinearLayout.LayoutParams(dp(48),dp(48)))
-        root.addView(topbar,LinearLayout.LayoutParams(-1,dp(48)))
+        topbar.addView(mono("  ${BuildConfig.VERSION_NAME}",9f,muted),LinearLayout.LayoutParams(0,-2,1f))
+        topbar.addView(text("●  LOKÁLNĚ",9f,Studio.green,true))
+        inspectorControl=iconButton("panel","Sbalit panel výsledků") {toggleInspector()}
+        topbar.addView(inspectorControl,LinearLayout.LayoutParams(dp(48),dp(48)))
+        root.addView(topbar,LinearLayout.LayoutParams(-1,dp(52)))
         root.addView(View(this).apply {setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
-        val body=LinearLayout(this)
-        rail=stack().apply {setPadding(dp(8),dp(14),dp(8),dp(12));setBackgroundColor(Studio.surface)}
-        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
-            val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
-            navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(-1,dp(70)).apply {bottomMargin=dp(8)})
-        }
-        rail.addView(View(this),LinearLayout.LayoutParams(1,0,1f))
-        rail.addView(mono("0.3",9f,muted).apply {gravity=Gravity.CENTER})
-        body.addView(rail,LinearLayout.LayoutParams(dp(68),-1))
-        content=LinearLayout(this).apply {setPadding(dp(12),dp(9),dp(12),dp(10))}
-        cameraPane=stack()
-        val header=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(2),0,dp(4),0)}
-        cameraTitle=text("MULTISKENER",10f,ink,true).apply {letterSpacing=.08f}
-        header.addView(cameraTitle,LinearLayout.LayoutParams(0,-2,1f))
-        cameraMeta=mono("NATIVNÍ NÁHLED",9f,muted);header.addView(cameraMeta)
-        cameraPane.addView(header,LinearLayout.LayoutParams(-1,dp(28)))
-        val stage=FrameLayout(this).apply {background=Studio.shape(this@MainActivity,Color.rgb(7,9,13),true,10f);clipToOutline=true;setPadding(dp(1),dp(1),dp(1),dp(1))}
+        content=stack().apply {setPadding(dp(12),dp(8),dp(12),dp(8))}
+        cameraPane=stack().apply {tag="camera-pane"}
+        val header=stack().apply {setPadding(dp(2),0,dp(2),0)}
+        cameraTitle=text("MULTISKENER",10f,ink,true).apply {letterSpacing=.08f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+        header.addView(cameraTitle)
+        cameraMeta=mono("NATIVNÍ NÁHLED",9f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0)};header.addView(cameraMeta)
+        cameraPane.addView(header,LinearLayout.LayoutParams(-1,dp(38)))
+        val stage=FrameLayout(this).apply {tag="camera-stage";background=Studio.shape(this@MainActivity,Color.rgb(7,9,13),true,10f);clipToOutline=true;setPadding(dp(1),dp(1),dp(1),dp(1))}
         previewView=PreviewView(this)
         stage.addView(previewView,FrameLayout.LayoutParams(-1,-1))
         gl=android.opengl.GLSurfaceView(this).apply {visibility=View.INVISIBLE}
@@ -201,23 +194,46 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         stage.addOnLayoutChangeListener {_,l,t,r,b,ol,ot,orr,ob->
             if(r-l!=orr-ol || b-t!=ob-ot){hud.targets=emptyList();hud.mapping=null}
         }
-        vehicleMain=stack().apply {setPadding(dp(24),dp(20),dp(24),dp(20));setBackgroundColor(Studio.surface)}
-        vehicleScroll=ScrollView(this).apply {addView(vehicleMain);visibility=View.GONE;setBackgroundColor(Studio.surface)}
-        stage.addView(vehicleScroll,FrameLayout.LayoutParams(-1,-1))
+        vehicleMain=stack()
         cameraPane.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
-        status=text("Připravuji kameru…",10f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(2),dp(6),dp(2),0)}
-        cameraPane.addView(status,LinearLayout.LayoutParams(-1,dp(27)))
+        status=text("Připravuji kameru…",10f,muted).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(2),dp(4),dp(2),0)}
+        cameraPane.addView(status,LinearLayout.LayoutParams(-1,dp(32)))
         controls=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
         val toolbar=HorizontalScrollView(this).apply {isHorizontalScrollBarEnabled=false;addView(controls,ViewGroup.LayoutParams(-2,-1))}
-        cameraPane.addView(toolbar,LinearLayout.LayoutParams(-1,dp(52)))
-        content.addView(cameraPane,LinearLayout.LayoutParams(0,-1,1f))
-        inspectorScroll=ScrollView(this).apply {isFillViewport=true;clipToPadding=false;background=Studio.shape(this@MainActivity,Studio.surface,false,10f)}
-        inspector=stack().apply {setPadding(dp(18),dp(18),dp(18),dp(18))}
+        val tools=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+        tools.addView(toolbar,LinearLayout.LayoutParams(0,dp(52),1f))
+        tools.addView(iconButton("settings","Kvalita kamery a expozice"){cameraSettings()},LinearLayout.LayoutParams(dp(48),dp(48)))
+        immersiveControl=iconButton("expand","Celá obrazovka"){toggleImmersive()}
+        tools.addView(immersiveControl,LinearLayout.LayoutParams(dp(48),dp(48)))
+        cameraPane.addView(tools,LinearLayout.LayoutParams(-1,dp(52)))
+        content.addView(cameraPane,LinearLayout.LayoutParams(-1,0,1f))
+        inspectorScroll=ScrollView(this).apply {tag="results-panel";isFillViewport=true;clipToPadding=false;background=Studio.shape(this@MainActivity,Studio.surface,true,10f)}
+        inspector=stack().apply {setPadding(dp(16),dp(14),dp(16),dp(14))}
         inspectorScroll.addView(inspector)
-        val panelWidth=(resources.configuration.screenWidthDp*.29).toInt().coerceIn(238,300)
-        content.addView(inspectorScroll,LinearLayout.LayoutParams(dp(panelWidth),-1).apply {leftMargin=dp(12)})
-        body.addView(content,LinearLayout.LayoutParams(0,-1,1f))
-        root.addView(body,LinearLayout.LayoutParams(-1,0,1f));setContentView(root)
+        content.addView(inspectorScroll,LinearLayout.LayoutParams(-1,dp(224)).apply {topMargin=dp(8)})
+        content.addOnLayoutChangeListener {_,_,t,_,b,_,ot,_,ob->if(b-t!=ob-ot)resizeInspector(b-t)}
+        root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
+        rail=LinearLayout(this).apply {tag="bottom-navigation";orientation=LinearLayout.HORIZONTAL;setPadding(dp(12),dp(4),dp(12),dp(4));setBackgroundColor(Studio.surface)}
+        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
+            val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
+            navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(0,-1,1f).apply {marginStart=dp(3);marginEnd=dp(3)})
+        }
+        root.addView(rail,LinearLayout.LayoutParams(-1,dp(72)));setContentView(root)
+    }
+    private fun resizeInspector(available: Int=content.height) {
+        if(available<=0)return
+        val vehicle=tool==Tool.VEHICLE
+        val height=if(vehicle)0 else (available*.31f).roundToInt().coerceIn(dp(152),dp(280))
+        val params=inspectorScroll.layoutParams as LinearLayout.LayoutParams
+        val weight=if(vehicle)1f else 0f;val margin=if(vehicle)0 else dp(8)
+        if(params.height!=height || params.weight!=weight || params.topMargin!=margin){params.height=height;params.weight=weight;params.topMargin=margin;inspectorScroll.layoutParams=params}
+    }
+    private fun updateWorkspaceLayout() {
+        cameraPane.visibility=if(tool==Tool.VEHICLE)View.GONE else View.VISIBLE
+        inspectorScroll.visibility=if(tool==Tool.VEHICLE || (!immersive && inspectorVisible))View.VISIBLE else View.GONE
+        inspectorControl.visibility=if(tool==Tool.VEHICLE)View.INVISIBLE else View.VISIBLE
+        inspectorControl.contentDescription=if(inspectorVisible)"Sbalit panel výsledků"else "Zobrazit panel výsledků"
+        resizeInspector()
     }
     private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=text("",11f).apply {
         gravity=Gravity.CENTER;minHeight=dp(48);minimumWidth=dp(48);setPadding(dp(12),dp(12),dp(12),dp(12))
@@ -229,15 +245,16 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun toggleInspector() {
         inspectorVisible=!inspectorVisible
-        if(!inspectorVisible && tool==Tool.VEHICLE)inspectorVisible=true
-        inspectorScroll.visibility=if(inspectorVisible)View.VISIBLE else View.GONE
+        updateWorkspaceLayout()
         hud.targets=emptyList()
     }
     private fun toggleImmersive() {
         immersive=!immersive
         topbar.visibility=if(immersive)View.GONE else View.VISIBLE
         rail.visibility=if(immersive)View.GONE else View.VISIBLE
-        inspectorScroll.visibility=if(!immersive && inspectorVisible)View.VISIBLE else View.GONE
+        updateWorkspaceLayout()
+        immersiveControl.contentDescription=if(immersive)"Ukončit celou obrazovku"else "Celá obrazovka"
+        immersiveControl.tooltipText=immersiveControl.contentDescription
         val insets=WindowInsetsControllerCompat(window,window.decorView)
         insets.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if(immersive)insets.hide(WindowInsetsCompat.Type.systemBars())else insets.show(WindowInsetsCompat.Type.systemBars())
@@ -264,16 +281,17 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=false;zoomBar=null;torchControl=null;measurementHint=null;hud.measurementNote=""
         hud.paused=paused;hud.pointMode=tool==Tool.SPEED && (moving || calibrating)
         hud.hint=if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(moving)"VYBER ROVINU VOZOVKY"else "ZAMIŘ NA PROVOZ"
-        vehicleScroll.visibility=if(tool==Tool.VEHICLE)View.VISIBLE else View.GONE
         gl.visibility=if(tool==Tool.SPEED && moving)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(tool==Tool.SPEED && moving)View.INVISIBLE else View.VISIBLE
         cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / POHYB · EXPERIMENTÁLNÍ" else "PROVOZ / STANOVIŠTĚ";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
-        section(inspector,when(tool){Tool.SCAN->"01 / SKLAD";Tool.SPEED->"02 / PROVOZ";Tool.VEHICLE->"03 / VOZIDLO"})
-        inspector.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->"Dopravní přehled";Tool.VEHICLE->"Prověření vozidla"},19f,ink,true));addGap(inspector,7)
-        inspector.addView(text(when(tool){Tool.SCAN->"Více štítků. Jeden záběr.";Tool.SPEED->"Osoby, kola a vozidla. Vlastní stopy.";Tool.VEHICLE->"VIN nebo registrační značka."},12f,muted));addGap(inspector,20)
-        metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",38f)
+        val summary=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->"Dopravní přehled";Tool.VEHICLE->"Prověření vozidla"},17f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+        metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",26f,purple)
         subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else "detekovaných osob a vozidel",11f,muted)
-        if(tool!=Tool.VEHICLE){inspector.addView(metric);addGap(inspector,4);inspector.addView(subtitle);addGap(inspector,18)}
+        if(tool!=Tool.VEHICLE)summary.addView(metric)
+        inspector.addView(summary);addGap(inspector,4)
+        if(tool!=Tool.VEHICLE)inspector.addView(subtitle)
+        addGap(inspector,12)
         rows=stack()
         when(tool) {
             Tool.SCAN -> {
@@ -288,6 +306,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                     contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.shape(this@MainActivity,Studio.raised,true,8f)
                 }
                 inspector.addView(measurementHint);addGap(inspector,10)
+                section(inspector,"Aktivní stopy");inspector.addView(rows);addGap(inspector,8)
                 if(!moving){inspector.addView(button("Nastavit měřenou plochu",calibration==null){calibrationDialog()});addGap(inspector,12)}
                 section(inspector,"Způsob měření")
                 val modes=LinearLayout(this)
@@ -296,7 +315,6 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 inspector.addView(modes);addGap(inspector,12)
                 inspector.addView(text(if(moving)"Nejdřív vyber nalezenou rovinu země klepnutím do obrazu. Měření z pohybu je experimentální a vyžaduje ověření proti referenci." else "1. Telefon upevni.\n2. Změř obdélník na rovné zemi a označ 4 rohy.\n3. Sleduj objekt uvnitř plochy alespoň 5 snímků. Nohy či kola musí být vidět.",12f,muted))
                 addGap(inspector,12);inspector.addView(button("Diagnostika měření"){diagnosticsDialog()})
-                addGap(inspector,12);section(inspector,"Aktivní stopy");inspector.addView(rows)
                 inspector.addView(text("Orientační měření · metrologicky neověřeno",10f,muted).apply {setPadding(0,dp(12),0,0)})
                 updateMeasurementHint()
             }
@@ -325,9 +343,8 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 control(iconButton("lens","Přepnout zadní objektiv"){invalidateCalibration();epoch.incrementAndGet();feed.nextLens()})
                 if(tool==Tool.SCAN)control(iconButton("torch","Přisvícení",latestCamera.torch){feed.toggleTorch()}.also {torchControl=it})
             }
-            control(iconButton("settings","Kvalita kamery a expozice"){cameraSettings()})
-            control(iconButton("expand","Celá obrazovka",immersive){toggleImmersive()})
         }
+        updateWorkspaceLayout()
     }
     private fun getAr(): MovingCamera {
         if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {accept(frame)}},{message->setStatus(message)},{
@@ -663,10 +680,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         vehicleMain.removeAllViews()
         section(vehicleMain,"Záznam vozidla")
         vehicleMain.addView(text("Přehled podle dostupných dat",24f,ink,true));addGap(vehicleMain,10)
-        vehicleResult=text("Zadej VIN nebo SPZ vpravo.\n\nTechnické údaje  ·  STK  ·  nájezd  ·  historie\n\nKonektor čeká na připojení datového zdroje. Uložené výpisy lze číst i bez internetu.",14f,muted).also {it.setTextIsSelectable(true);vehicleMain.addView(it)}
+        vehicleResult=text("Zadej VIN nebo SPZ výše.\n\nTechnické údaje  ·  STK  ·  nájezd  ·  historie\n\nKonektor čeká na připojení datového zdroje. Uložené výpisy lze číst i bez internetu.",14f,muted).also {it.setTextIsSelectable(true);vehicleMain.addView(it)}
+        addGap(inspector,18);inspector.addView(vehicleMain)
         status.text="Vozidlo: údaje z připojeného systému / uložené výpisy"
         hud.bitmap=null
-        controls.addView(button("O konektoru") {AlertDialog.Builder(this).setTitle("Vozidla").setMessage("Konektor přijímá VIN nebo SPZ. Výpis může obsahovat technické údaje, STK, nájezd, události a vlastnictví podle dostupnosti zdroje. Přístup k Cebia ani státním registrům není součástí APK.").setPositiveButton("Rozumím",null).show()})
+        addGap(inspector,12);inspector.addView(button("O konektoru") {AlertDialog.Builder(this).setTitle("Vozidla").setMessage("Konektor přijímá VIN nebo SPZ. Výpis může obsahovat technické údaje, STK, nájezd, události a vlastnictví podle dostupnosti zdroje. Přístup k Cebia ani státním registrům není součástí APK.").setPositiveButton("Rozumím",null).show()})
     }
     private fun vehicleText(data: JSONObject): String = buildString {
         appendLine("Vozidlo: ${data.optString("queried_identifier")}")
