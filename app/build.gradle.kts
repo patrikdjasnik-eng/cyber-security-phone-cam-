@@ -8,8 +8,8 @@ android {
         applicationId = "cz.rabbithollow.field"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.1"
+        versionCode = 7
+        versionName = "0.5.0"
         ndk { abiFilters += providers.gradleProperty("targetAbi").orElse("arm64-v8a").get() }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -36,12 +36,16 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
 }
 tasks.register("verifyVehicleModel") {
-    val model = layout.projectDirectory.file("src/main/assets/efficientdet_lite0.tflite")
-    inputs.file(model)
+    val models = mapOf("efficientdet_lite0.tflite" to "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb",
+        "efficientdet_lite2.tflite" to "b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896")
+    inputs.files(models.keys.map {layout.projectDirectory.file("src/main/assets/$it")})
     doLast {
-        check(model.asFile.exists()) { "Chybí model. Spusť python scripts/prepare_model.py" }
-        val hash = MessageDigest.getInstance("SHA-256").digest(model.asFile.readBytes()).joinToString("") { "%02x".format(it) }
-        check(hash == "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb") { "Model má jiný kontrolní součet." }
+        models.forEach {(name,expected)->
+            val model=layout.projectDirectory.file("src/main/assets/$name").asFile
+            check(model.exists()) { "Chybí $name. Spusť python scripts/prepare_model.py" }
+            val hash = MessageDigest.getInstance("SHA-256").digest(model.readBytes()).joinToString("") { "%02x".format(it) }
+            check(hash == expected) { "$name má jiný kontrolní součet." }
+        }
     }
 }
 tasks.named("preBuild") { dependsOn("verifyVehicleModel") }

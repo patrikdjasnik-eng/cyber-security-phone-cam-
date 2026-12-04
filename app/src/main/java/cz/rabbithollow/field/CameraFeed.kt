@@ -3,6 +3,7 @@ package cz.rabbithollow.field
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
 import android.util.Size
 import androidx.activity.ComponentActivity
@@ -40,6 +41,8 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
     var status=CameraStatus();private set
     var quality=CameraQuality.BALANCED;private set
     var barcodeMode=true
+    var airMode=false
+    private var opticsBlockedUntil=0L
     var shouldAnalyze: ()->Boolean={true}
     var diagnostics: PipelineDiagnostics?=null
     init {view.implementationMode=PreviewView.ImplementationMode.COMPATIBLE;view.scaleType=PreviewView.ScaleType.FIT_CENTER}
@@ -81,7 +84,17 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
         val version=++generation
         selectedLensId=Camera2CameraInfo.from(info).cameraId
         val selection=CameraSelector.Builder().addCameraFilter {list->list.filter {it==info}}.build()
-        val preview=Preview.Builder().setResolutionSelector(selector(Size(1920,1080))).build()
+        val previewBuilder=Preview.Builder().setResolutionSelector(selector(Size(1920,1080)))
+        if(airMode)androidx.camera.camera2.interop.Camera2Interop.Extender(previewBuilder)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+        val preview=previewBuilder.build()
+        val characteristics=Camera2CameraInfo.from(info)
+        val focal=characteristics.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.singleOrNull()
+        val physical=characteristics.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val pixels=characteristics.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val lens=if(airMode && focal!=null && focal>0 && physical!=null && physical.width>0 && physical.height>0 && pixels!=null)
+            LensEstimate(focal*pixels.width/physical.width.toDouble(),focal*pixels.height/physical.height.toDouble(),pixels.width/2.0,pixels.height/2.0)else null
         val size=if(barcodeMode)Size(quality.width,quality.height) else Size(960,540)
         val analysis=ImageAnalysis.Builder().setResolutionSelector(selector(size))
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
@@ -114,7 +127,10 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
                     }.getOrNull()
                     // Chybějící zarovnání skryje rámečky, ale nesmí zablokovat samotný detektor.
                     diagnostics?.deliver(mapping!=null)
-                    val frame=CameraFrame(result,time,mapping,finished={inFlight.set(false)})
+                    // Matice mezi streamy negarantuje digitální zoom. Odhad letu proto pouze při 1×.
+                    val bearing=if(lens!=null && kotlin.math.abs(status.zoom-1f)<.001f && SystemClock.elapsedRealtime()>=opticsBlockedUntil)
+                        CameraGeometry.bearing(sensorToBuffer,rawWidth,rawHeight,rotation,lens)else null
+                    val frame=CameraFrame(result,time,mapping,bearing=bearing,finished={inFlight.set(false)})
                     try {onFrame(frame)} catch(e: Exception){frame.close();diagnostics?.failure(e.javaClass.simpleName+": "+e.message);onMessage("Snímek se nepodařilo zpracovat. Otevři diagnostiku.")}
                 }
             } catch(e: Exception){bitmap?.recycle();if(reserved)inFlight.set(false);diagnostics?.failure(e.javaClass.simpleName+": "+e.message);activity.runOnUiThread {onMessage("Analýza snímku byla přerušena. Otevři diagnostiku.")}}
@@ -147,6 +163,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
     fun zoom(progress: Float)=zoomRatio(ZoomScale.ratio(progress.toDouble(),status.minZoom.toDouble(),status.maxZoom.toDouble()).toFloat())
     fun zoomRatio(ratio: Float) {
         val c=camera ?: return;val version=generation
+        opticsBlockedUntil=SystemClock.elapsedRealtime()+1000
         val future=c.cameraControl.setZoomRatio(ratio.coerceIn(status.minZoom,status.maxZoom))
         future.addListener({if(version==generation)try {future.get()}catch(_:Exception){onMessage("Změna přiblížení nebyla dokončena.")}},main)
     }

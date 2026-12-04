@@ -39,6 +39,7 @@ class StudioIcon(private val context: Context,private val name: String,var iconC
         when(name) {
             "scan"->{line(3f,8f,3f,4f);line(3f,4f,7f,4f);line(17f,4f,21f,4f);line(21f,4f,21f,8f);line(3f,16f,3f,20f);line(3f,20f,7f,20f);line(17f,20f,21f,20f);line(21f,20f,21f,16f);for(x in listOf(7f,10f,12f,16f))line(x,8f,x,16f)}
             "speed"->{canvas.drawArc(RectF(3f,4f,21f,22f),185f,170f,false,pen);line(12f,13f,17f,8f);line(5f,18f,19f,18f);canvas.drawCircle(12f,13f,1f,pen)}
+            "paw"->{canvas.drawOval(RectF(3f,6f,7f,12f),pen);canvas.drawOval(RectF(8f,3f,12f,9f),pen);canvas.drawOval(RectF(14f,3f,18f,9f),pen);canvas.drawOval(RectF(19f,7f,23f,13f),pen);path.moveTo(6f,18f);path.cubicTo(6f,14f,10f,11f,13f,11f);path.cubicTo(16f,11f,20f,15f,20f,18f);path.cubicTo(20f,22f,16f,20f,13f,20f);path.cubicTo(10f,20f,6f,23f,6f,18f);canvas.drawPath(path,pen)}
             "car"->{path.moveTo(4f,16f);path.lineTo(4f,12f);path.lineTo(6f,11f);path.lineTo(8f,6f);path.lineTo(17f,6f);path.lineTo(19f,11f);path.lineTo(21f,12f);path.lineTo(21f,17f);path.lineTo(4f,17f);canvas.drawPath(path,pen);line(6f,11f,19f,11f);line(6f,18f,6f,20f);line(19f,18f,19f,20f);line(7f,14f,9f,14f);line(16f,14f,18f,14f)}
             "pause"->{line(8f,5f,8f,19f);line(16f,5f,16f,19f)}
             "play"->{path.moveTo(8f,4f);path.lineTo(19f,12f);path.lineTo(8f,20f);path.close();canvas.drawPath(path,pen)}
