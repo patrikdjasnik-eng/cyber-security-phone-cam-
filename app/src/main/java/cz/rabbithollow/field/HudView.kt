@@ -3,6 +3,8 @@ package cz.rabbithollow.field
 import android.content.Context
 import android.graphics.*
 import android.os.SystemClock
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.*
 import cz.rabbithollow.field.core.*
 import kotlin.math.*
@@ -56,6 +58,8 @@ class HudView(context: Context): View(context) {
     private val mono=Typeface.create("monospace",Typeface.NORMAL)
     private val medium=Typeface.create("sans-serif-medium",Typeface.NORMAL)
     private val usedLabels=Array(32){RectF()}
+    private val noteBounds=RectF()
+    private fun fitText(value: String,available: Float)=TextUtils.ellipsize(value,TextPaint(pen),available.coerceAtLeast(0f),TextUtils.TruncateAt.END).toString()
     private var focusX=0f;private var focusY=0f;private var focusTime=0L;private var focusState=0
     private var pinched=false
     private val pinch=ScaleGestureDetector(context,object: ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -96,7 +100,6 @@ class HudView(context: Context): View(context) {
             pen.color=0x38FFFFFF;pen.strokeWidth=density*.7f
             for(i in 1..2){val x=frame.left+frame.width()*i/3;val y=frame.top+frame.height()*i/3;canvas.drawLine(x,frame.top,x,frame.bottom,pen);canvas.drawLine(frame.left,y,frame.right,y,pen)}
         }
-        rect.set(frame);rect.inset(12*density,12*density);bracket(canvas,rect,0x70DCE1EC,density,12*density)
         if(arMode && !paused && planeOutline.size>=3 && mapping!=null) {
             val saved=canvas.save();canvas.clipRect(frame)
             path.reset();planeOutline.forEachIndexed {i,p->val q=xy(p,m);if(i==0)path.moveTo(q.x.toFloat(),q.y.toFloat())else path.lineTo(q.x.toFloat(),q.y.toFloat())};path.close()
@@ -122,6 +125,14 @@ class HudView(context: Context): View(context) {
             }
         }
         var used=0
+        noteBounds.setEmpty()
+        if(measurementNote.isNotBlank() && height>70*density) {
+            pen.typeface=medium;pen.textSize=11*density
+            val label=fitText(measurementNote,width-48*density)
+            noteBounds.set(12*density,12*density,min(width-12*density,pen.measureText(label)+36*density),43*density)
+            usedLabels[used++].set(noteBounds)
+        }
+        val overlay=canvas.save();canvas.clipRect(frame)
         if(!paused && mapping!=null && now-targetTime<=500)targets.take(30).forEach {target->
             val old=previous[target.key]
             val t=((now-changedAt)/90f).coerceIn(0f,1f).toDouble()
@@ -144,19 +155,34 @@ class HudView(context: Context): View(context) {
             pen.color=0x80BB9DF9.toInt();pen.strokeWidth=density
             canvas.drawLine(rect.right,rect.top,rect.right+4*density,rect.top-4*density,pen)
             canvas.drawLine(rect.right+4*density,rect.top-4*density,rect.right+4*density,rect.top+arm*.7f,pen)
-            if(labels) {
-                val title=target.title.take(32);pen.textSize=11*density;pen.typeface=mono
-                val w=(pen.measureText(title)+18*density).coerceAtMost(width-16*density)
-                val x=rect.left.coerceIn(8*density,(width-w-8*density).coerceAtLeast(8*density))
-                val y=(rect.top-29*density).coerceIn(6*density,(height-28*density).coerceAtLeast(6*density))
-                pill.set(x,y,x+w,y+24*density)
-                if(used<usedLabels.size && (0 until used).none {RectF.intersects(usedLabels[it],pill)}) {
+            if(labels && frame.width()>64*density) {
+                pen.textSize=11*density;pen.typeface=mono
+                val w=(pen.measureText(target.title)+18*density).coerceAtMost(min(280*density,frame.width()-16*density))
+                val title=fitText(target.title,w-18*density)
+                val labelHeight=(if(target.subtitle.isBlank())25 else 40)*density
+                val safe=RectF(frame).apply {inset(8*density,6*density)}
+                if(safe.height()<labelHeight)return@forEach
+                val candidates=listOf(rect.left to rect.top-labelHeight-5*density,rect.left to rect.bottom+5*density,
+                    rect.right+5*density to rect.centerY()-labelHeight/2,rect.left-w-5*density to rect.centerY()-labelHeight/2)
+                val center=RectF(rect).apply {inset(width()*.2f,height()*.2f)}
+                val position=candidates.map {(x,y)->
+                    val left=x.coerceIn(safe.left,(safe.right-w).coerceAtLeast(safe.left));val top=y.coerceIn(safe.top,safe.bottom-labelHeight)
+                    RectF(left,top,left+w,top+labelHeight)
+                }.firstOrNull {candidate->!RectF.intersects(candidate,center) && (0 until used).none {RectF.intersects(usedLabels[it],candidate)}}
+                if(position!=null && used<usedLabels.size) {
+                    pill.set(position)
                     usedLabels[used++].set(pill)
-                    pen.style=Paint.Style.FILL;pen.color=0xEA241C32.toInt();canvas.drawRoundRect(pill,4*density,4*density,pen)
-                    pen.color=Studio.violet;canvas.drawText(title,x+9*density,y+16*density,pen)
+                    pen.style=Paint.Style.FILL;pen.color=0xEB12131B.toInt();canvas.drawRect(pill,pen)
+                    pen.color=Studio.violet;canvas.drawRect(pill.left,pill.top,pill.left+2*density,pill.bottom,pen)
+                    canvas.drawText(title,pill.left+9*density,pill.top+16*density,pen)
+                    if(target.subtitle.isNotBlank()) {
+                        pen.typeface=medium;pen.textSize=9*density;pen.color=0xFFCED0DC.toInt()
+                        canvas.drawText(fitText(target.subtitle,w-18*density),pill.left+9*density,pill.top+31*density,pen)
+                    }
                 }
             }
         }
+        canvas.restoreToCount(overlay)
         val focusAge=now-focusTime
         if(focusTime>0 && focusAge<1250) {
             val size=(27+5*(1-min(focusAge/180f,1f)))*density
@@ -168,20 +194,13 @@ class HudView(context: Context): View(context) {
         if(paused || targets.isEmpty()) {
             val label=if(paused)"ANALÝZA POZASTAVENA" else hint
             pen.typeface=medium;pen.textSize=10*density;pen.color=0xBBD8DEEA.toInt();pen.style=Paint.Style.FILL
-            if(label.isNotBlank())canvas.drawText(label,frame.left+21*density,frame.bottom-22*density,pen)
+            if(label.isNotBlank() && frame.width()>60*density && frame.height()>45*density)canvas.drawText(fitText(label,frame.width()-42*density),frame.left+21*density,frame.bottom-22*density,pen)
         }
-        if(measurementNote.isNotBlank()) {
-            pen.typeface=medium;pen.textSize=12*density;pen.style=Paint.Style.FILL
-            var label=measurementNote.take(62)
-            val available=(width-48*density).coerceAtLeast(0f)
-            if(pen.measureText(label)>available) {
-                while(label.isNotEmpty() && pen.measureText("$label…")>available)label=label.dropLast(1)
-                label+="…"
-            }
-            val w=pen.measureText(label)+24*density
-            pill.set(12*density,12*density,12*density+w,47*density)
-            pen.color=0xE524202F.toInt();canvas.drawRoundRect(pill,6*density,6*density,pen)
-            pen.color=Studio.violet;canvas.drawText(label,24*density,35*density,pen)
+        if(!noteBounds.isEmpty) {
+            pen.typeface=medium;pen.textSize=11*density;pen.style=Paint.Style.FILL
+            val label=fitText(measurementNote,noteBounds.width()-24*density)
+            pen.color=0xE512131B.toInt();canvas.drawRect(noteBounds,pen)
+            pen.color=Studio.violet;canvas.drawText(label,noteBounds.left+12*density,noteBounds.top+20*density,pen)
         }
         if(calibrationEditing)drawMagnifier(canvas,m)
     }

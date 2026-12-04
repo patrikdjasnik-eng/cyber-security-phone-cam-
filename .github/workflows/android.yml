@@ -29,7 +29,7 @@ jobs:
         run: bash gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
-          name: RabbitHollow-Field-APK
+          name: VeloScope-APK
           path: app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()

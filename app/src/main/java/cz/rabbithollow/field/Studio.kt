@@ -8,24 +8,57 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 
 object Studio {
     val background=Color.rgb(12,14,18)
-    val surface=Color.rgb(23,26,32)
-    val raised=Color.rgb(31,35,43)
-    val ink=Color.rgb(237,240,246)
-    val muted=Color.rgb(151,160,177)
-    val line=Color.rgb(46,52,63)
-    val violet=Color.rgb(187,157,249)
-    val accent=Color.rgb(113,81,170)
-    val green=Color.rgb(139,214,177)
+    val surface=Color.rgb(18,21,27)
+    val raised=Color.rgb(27,30,38)
+    val ink=Color.rgb(238,240,246)
+    val muted=Color.rgb(154,161,178)
+    val line=Color.rgb(43,47,58)
+    val violet=Color.rgb(193,175,242)
+    val accent=Color.rgb(101,79,157)
+    val green=Color.rgb(146,199,177)
     fun dp(context: Context,value: Float)=value*context.resources.displayMetrics.density
     fun shape(context: Context,color: Int,stroke: Boolean=true,radius: Float=8f)=GradientDrawable().apply {
         setColor(color);cornerRadius=dp(context,radius);if(stroke)setStroke(dp(context,1f).toInt().coerceAtLeast(1),line)
     }
     fun ripple(context: Context,color: Int,stroke: Boolean=true)=RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),shape(context,color,stroke),shape(context,Color.WHITE,false))
+    /** Souvislý seznam: linka a odezva na dotyk, bez jednotlivých dlaždic. */
+    fun row(context: Context,selected: Boolean=false)=RippleDrawable(ColorStateList.valueOf(0x18C1AFF2),
+        object: Drawable() {
+            private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun draw(canvas: Canvas) {
+                if(selected){paint.color=0x14C1AFF2;canvas.drawRect(bounds,paint)}
+                paint.color=if(selected)violet else line
+                canvas.drawRect(bounds.left.toFloat(),bounds.bottom-dp(context,if(selected)2f else .7f),bounds.right.toFloat(),bounds.bottom.toFloat(),paint)
+            }
+            override fun setAlpha(alpha: Int){paint.alpha=alpha}
+            override fun setColorFilter(filter: ColorFilter?){paint.colorFilter=filter}
+            @Deprecated("Drawable opacity") override fun getOpacity()=PixelFormat.TRANSLUCENT
+        },shape(context,Color.WHITE,false,0f))
+}
+
+/** Ikona je skutečně centrovaný View; nezávisí na skryté textové základně ani velikosti písma. */
+class StudioIconButton(context: Context,iconName: String,label: String,active: Boolean=false): View(context) {
+    private val icon=StudioIcon(context,iconName)
+    init {
+        minimumWidth=Studio.dp(context,48f).toInt();minimumHeight=minimumWidth
+        isClickable=true;isFocusable=true;contentDescription=label;tooltipText=label;setActive(active)
+    }
+    fun setActive(active: Boolean) {
+        isSelected=active;icon.iconColor=if(active)Studio.violet else Studio.ink
+        background=Studio.ripple(context,if(active)0x18C1AFF2 else Color.TRANSPARENT,false);invalidate()
+    }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val size=Studio.dp(context,22f).toInt();val x=(width-size)/2;val y=(height-size)/2
+        icon.setBounds(x,y,x+size,y+size);icon.draw(canvas)
+    }
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo){super.onInitializeAccessibilityNodeInfo(info);info.className="android.widget.Button"}
 }
 
 /** Monoline ikony mají stejnou optickou tloušťku a nenahrazují čitelné popisky. */
@@ -47,6 +80,8 @@ class StudioIcon(private val context: Context,private val name: String,var iconC
             "settings"->{for((x,y) in listOf(6f to 8f,12f to 16f,18f to 10f)){line(x,3f,x,y-2f);line(x,y+2f,x,21f);canvas.drawCircle(x,y,2f,pen)}}
             "expand"->{for((x,sx)in listOf(4f to 1,20f to -1))for((y,sy)in listOf(4f to 1,20f to -1)){line(x,y,x+5*sx,y);line(x,y,x,y+5*sy)}}
             "panel"->{canvas.drawRoundRect(RectF(3f,4f,21f,20f),2f,2f,pen);line(15f,4f,15f,20f)}
+            "menu"->{for(x in listOf(5f,12f,19f))canvas.drawCircle(x,12f,.8f,pen)}
+            "chevron"->{path.moveTo(9f,5f);path.lineTo(16f,12f);path.lineTo(9f,19f);canvas.drawPath(path,pen)}
             "lens"->{canvas.drawCircle(12f,12f,8.5f,pen);canvas.drawCircle(12f,12f,4f,pen);line(17f,5f,19f,3f)}
             "torch"->{path.moveTo(14f,2f);path.lineTo(5f,14f);path.lineTo(11f,14f);path.lineTo(10f,22f);path.lineTo(20f,9f);path.lineTo(13f,9f);path.close();canvas.drawPath(path,pen)}
             "minus"->line(5f,12f,19f,12f)
@@ -71,13 +106,14 @@ class StudioNav(context: Context,val label: String,iconName: String): LinearLayo
     private val glyph=View(context).apply {background=icon}
     init {
         orientation=VERTICAL;gravity=Gravity.CENTER;isClickable=true;isFocusable=true;contentDescription=label
-        setPadding(0,Studio.dp(context,10f).toInt(),0,Studio.dp(context,10f).toInt())
+        minimumHeight=Studio.dp(context,68f).toInt();setPadding(Studio.dp(context,4f).toInt(),Studio.dp(context,9f).toInt(),Studio.dp(context,4f).toInt(),Studio.dp(context,9f).toInt())
         addView(glyph,LayoutParams(Studio.dp(context,24f).toInt(),Studio.dp(context,24f).toInt()))
-        caption.text=label;caption.textSize=9f;caption.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);caption.gravity=Gravity.CENTER
-        addView(caption,LayoutParams(-1,-2).apply {topMargin=Studio.dp(context,8f).toInt()});setActive(false)
+        caption.text=label;caption.textSize=10f;caption.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);caption.gravity=Gravity.CENTER
+        caption.includeFontPadding=false;caption.maxLines=2
+        addView(caption,LayoutParams(-1,-2).apply {topMargin=Studio.dp(context,6f).toInt()});setActive(false)
     }
     fun setActive(active: Boolean) {
         isSelected=active;icon.iconColor=if(active)Studio.violet else Studio.muted;glyph.invalidate();caption.setTextColor(icon.iconColor)
-        background=Studio.ripple(context,if(active)Color.rgb(44,37,59) else Color.TRANSPARENT,false)
+        background=Studio.row(context,active)
     }
 }

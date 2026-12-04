@@ -17,7 +17,7 @@ object RemoteData {
         require(uri.scheme=="https" && !uri.host.isNullOrEmpty() && uri.userInfo==null && uri.fragment==null) { "Je nutná HTTPS adresa bez přihlašovacích údajů v URL." }
         val c=URL(url).openConnection() as HttpsURLConnection
         c.connectTimeout=10000;c.readTimeout=15000;c.instanceFollowRedirects=false
-        c.setRequestProperty("User-Agent","RabbitHollowField/0.1 (Android; github.com/patrikdjasnik-eng/cyber-security-phone-cam-)")
+        c.setRequestProperty("User-Agent","VeloScope/${BuildConfig.VERSION_NAME} (Android; github.com/patrikdjasnik-eng/cyber-security-phone-cam-)")
         c.setRequestProperty("Accept","application/json")
         if(!token.isNullOrBlank()) {
             require(!token.contains('\n') && !token.contains('\r'))

@@ -70,15 +70,15 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private lateinit var previewView: PreviewView
     private lateinit var rail: LinearLayout
     private lateinit var topbar: LinearLayout
-    private lateinit var inspectorControl: TextView
-    private lateinit var immersiveControl: TextView
-    private lateinit var settingsControl: TextView
+    private lateinit var inspectorControl: StudioIconButton
+    private lateinit var immersiveControl: StudioIconButton
+    private lateinit var settingsControl: StudioIconButton
     private lateinit var inspectorScroll: ScrollView
     private lateinit var cameraMeta: TextView
     private lateinit var zoomText: TextView
     private lateinit var cameraPane: LinearLayout
     private var zoomBar: SeekBar?=null
-    private var torchControl: TextView?=null
+    private var torchControl: StudioIconButton?=null
     private var immersive=false
     private var inspectorVisible=true
     private var latestCamera=CameraStatus()
@@ -173,14 +173,17 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun shape(color: Int,radius: Int=8,stroke: Boolean=false)=GradientDrawable().apply { setColor(color);cornerRadius=dp(radius).toFloat();if(stroke)setStroke(dp(1),line) }
     private fun text(value: String,size: Float=14f,color: Int=ink,bold: Boolean=false)=TextView(this).apply {
         text=value;textSize=size;setTextColor(color);typeface=Typeface.create(if(bold)"sans-serif-medium" else "sans-serif",Typeface.NORMAL)
-        includeFontPadding=false
+        includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)
     }
     private fun mono(value: String,size: Float=13f,color: Int=ink)=text(value,size,color).apply { typeface=Typeface.create("monospace",Typeface.NORMAL) }
     private fun button(label: String,accent: Boolean=false,action: ()->Unit)=text(label,12f,if(accent)Color.WHITE else ink,true).apply {
-        gravity=Gravity.CENTER;minHeight=dp(48);setPadding(dp(14),dp(12),dp(14),dp(12))
-        background=Studio.ripple(this@MainActivity,if(accent)Studio.accent else Studio.raised,!accent)
+        gravity=Gravity.CENTER;minHeight=dp(48);setPadding(dp(14),dp(12),dp(14),dp(12));maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setLineSpacing(0f,1f)
+        background=if(accent)Studio.ripple(this@MainActivity,Studio.accent,false)else Studio.row(this@MainActivity)
         isClickable=true;isFocusable=true;contentDescription=label
         setOnClickListener { action() }
+    }
+    private fun modeButton(label: String,selected: Boolean,action: ()->Unit)=button(label,false,action).apply {
+        background=Studio.row(this@MainActivity,selected);setTextColor(if(selected)purple else muted)
     }
     private fun stack()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
     private fun addGap(parent: LinearLayout,height: Int=12) { parent.addView(View(this),LinearLayout.LayoutParams(1,dp(height))) }
@@ -191,23 +194,25 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             v.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets
         }
-        topbar=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(16),0,dp(8),0)}
-        topbar.addView(text("RH",17f,purple,true).apply {setPadding(0,0,dp(10),0)})
-        topbar.addView(text("FIELD",15f,ink,true).apply {letterSpacing=.15f})
-        topbar.addView(mono("  ${BuildConfig.VERSION_NAME}",9f,muted),LinearLayout.LayoutParams(0,-2,1f))
-        topbar.addView(text("●  LOKÁLNĚ",9f,Studio.green,true))
+        topbar=LinearLayout(this).apply {tag="brand-header";gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(64);setPadding(dp(16),dp(4),dp(8),dp(4))}
+        topbar.addView(ImageView(this).apply {setImageResource(R.drawable.ic_veloscope);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(40),dp(40)).apply {marginEnd=dp(10)})
+        val wordmark=stack()
+        wordmark.addView(text(getString(R.string.app_name),17f,ink,true).apply {tag="brand-name";maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;letterSpacing=.01f})
+        wordmark.addView(text("Měření a skenování",10f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END})
+        topbar.addView(wordmark,LinearLayout.LayoutParams(0,-2,1f))
+        topbar.addView(iconButton("menu","Více možností"){appMenu()},LinearLayout.LayoutParams(dp(48),dp(48)))
         inspectorControl=iconButton("panel","Sbalit panel výsledků") {toggleInspector()}
         topbar.addView(inspectorControl,LinearLayout.LayoutParams(dp(48),dp(48)))
-        root.addView(topbar,LinearLayout.LayoutParams(-1,dp(52)))
+        root.addView(topbar,LinearLayout.LayoutParams(-1,-2))
         root.addView(View(this).apply {setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
         content=stack().apply {setPadding(dp(12),dp(8),dp(12),dp(8))}
         cameraPane=stack().apply {tag="camera-pane"}
-        val header=stack().apply {setPadding(dp(2),0,dp(2),0)}
+        val header=stack().apply {tag="camera-header";setPadding(dp(2),dp(3),dp(2),dp(10))}
         cameraTitle=text("MULTISKENER",10f,ink,true).apply {letterSpacing=.08f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         header.addView(cameraTitle)
         cameraMeta=mono("NATIVNÍ NÁHLED",9f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0)};header.addView(cameraMeta)
-        cameraPane.addView(header,LinearLayout.LayoutParams(-1,dp(38)))
-        val stage=FrameLayout(this).apply {tag="camera-stage";background=Studio.shape(this@MainActivity,Color.rgb(7,9,13),true,10f);clipToOutline=true;setPadding(dp(1),dp(1),dp(1),dp(1))}
+        cameraPane.addView(header,LinearLayout.LayoutParams(-1,-2))
+        val stage=FrameLayout(this).apply {tag="camera-stage";setBackgroundColor(Color.rgb(7,9,13));clipChildren=true}
         previewView=PreviewView(this)
         stage.addView(previewView,FrameLayout.LayoutParams(-1,-1))
         gl=android.opengl.GLSurfaceView(this).apply {visibility=View.INVISIBLE}
@@ -218,35 +223,41 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         }
         vehicleMain=stack()
         cameraPane.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
-        status=text("Připravuji kameru…",10f,muted).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(2),dp(4),dp(2),0)}
-        cameraPane.addView(status,LinearLayout.LayoutParams(-1,dp(32)))
-        controls=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
-        val toolbar=HorizontalScrollView(this).apply {isHorizontalScrollBarEnabled=false;addView(controls,ViewGroup.LayoutParams(-2,-1))}
-        val tools=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
-        tools.addView(toolbar,LinearLayout.LayoutParams(0,dp(52),1f))
+        status=text("Připravuji kameru…",11f,muted).apply {
+            tag="camera-status";minHeight=dp(48);minLines=2;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(2),dp(8),dp(2),dp(6))
+            contentDescription="Podrobný stav kamery";setOnClickListener {AlertDialog.Builder(this@MainActivity).setTitle("Stav kamery").setMessage(text).setPositiveButton("Zavřít",null).show()}
+        }
+        cameraPane.addView(status,LinearLayout.LayoutParams(-1,-2))
+        controls=LinearLayout(this).apply {tag="scrolling-actions";gravity=Gravity.CENTER_VERTICAL;clipChildren=true}
+        val toolbar=HorizontalScrollView(this).apply {tag="camera-actions";isHorizontalScrollBarEnabled=false;isHorizontalFadingEdgeEnabled=true;setFadingEdgeLength(dp(12));clipChildren=true;clipToPadding=true;isFillViewport=false;overScrollMode=View.OVER_SCROLL_NEVER;addView(controls,ViewGroup.LayoutParams(-2,-2))}
+        val tools=LinearLayout(this).apply {tag="camera-toolbar";gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(56);isBaselineAligned=false;clipChildren=true}
+        tools.addView(toolbar,LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(8)})
+        tools.addView(View(this).apply {tag="toolbar-separator";setBackgroundColor(line)},LinearLayout.LayoutParams(dp(1),dp(24)).apply {marginEnd=dp(5)})
         settingsControl=iconButton("settings","Kvalita kamery a expozice"){cameraSettings()}
         tools.addView(settingsControl,LinearLayout.LayoutParams(dp(48),dp(48)))
         immersiveControl=iconButton("expand","Celá obrazovka"){toggleImmersive()}
         tools.addView(immersiveControl,LinearLayout.LayoutParams(dp(48),dp(48)))
-        cameraPane.addView(tools,LinearLayout.LayoutParams(-1,dp(52)))
+        cameraPane.addView(tools,LinearLayout.LayoutParams(-1,-2))
         content.addView(cameraPane,LinearLayout.LayoutParams(-1,0,1f))
-        inspectorScroll=ScrollView(this).apply {tag="results-panel";isFillViewport=true;clipToPadding=false;background=Studio.shape(this@MainActivity,Studio.surface,true,10f)}
-        inspector=stack().apply {setPadding(dp(16),dp(14),dp(16),dp(14))}
+        inspectorScroll=ScrollView(this).apply {tag="results-panel";isFillViewport=true;clipToPadding=true;setBackgroundColor(bg)}
+        inspector=stack().apply {tag="results-content";setPadding(dp(4),dp(18),dp(4),dp(18))}
         inspectorScroll.addView(inspector)
         content.addView(inspectorScroll,LinearLayout.LayoutParams(-1,dp(224)).apply {topMargin=dp(8)})
         content.addOnLayoutChangeListener {_,_,t,_,b,_,ot,_,ob->if(b-t!=ob-ot)resizeInspector(b-t)}
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
-        rail=LinearLayout(this).apply {tag="bottom-navigation";orientation=LinearLayout.HORIZONTAL;setPadding(dp(12),dp(4),dp(12),dp(4));setBackgroundColor(Studio.surface)}
+        rail=LinearLayout(this).apply {tag="bottom-navigation";orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(4),dp(12),dp(4));setBackgroundColor(Studio.surface);isBaselineAligned=false}
         listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.NATURE,"Příroda","paw"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
             val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
-            navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(0,-1,1f).apply {marginStart=dp(3);marginEnd=dp(3)})
+            navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(0,-2,1f))
         }
-        root.addView(rail,LinearLayout.LayoutParams(-1,dp(72)));setContentView(root)
+        root.addView(rail,LinearLayout.LayoutParams(-1,-2));setContentView(root)
     }
     private fun resizeInspector(available: Int=content.height) {
         if(available<=0)return
         val vehicle=tool==Tool.VEHICLE
-        val height=if(vehicle)0 else (available*.31f).roundToInt().coerceIn(dp(152),dp(280))
+        val chrome=cameraPane.findViewWithTag<View>("camera-header").measuredHeight+status.measuredHeight+cameraPane.findViewWithTag<View>("camera-toolbar").measuredHeight
+        val maximum=(available-chrome-dp(168)).coerceAtLeast(dp(96)).coerceAtMost(dp(280))
+        val height=if(vehicle)0 else (available*.31f).roundToInt().coerceIn(dp(96).coerceAtMost(maximum),maximum)
         val params=inspectorScroll.layoutParams as LinearLayout.LayoutParams
         val weight=if(vehicle)1f else 0f;val margin=if(vehicle)0 else dp(8)
         if(params.height!=height || params.weight!=weight || params.topMargin!=margin){params.height=height;params.weight=weight;params.topMargin=margin;inspectorScroll.layoutParams=params}
@@ -258,13 +269,15 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         inspectorControl.contentDescription=if(inspectorVisible)"Sbalit panel výsledků"else "Zobrazit panel výsledků"
         resizeInspector()
     }
-    private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=text("",11f).apply {
-        gravity=Gravity.CENTER;minHeight=dp(48);minimumWidth=dp(48);setPadding(dp(12),dp(12),dp(12),dp(12))
-        val drawable=StudioIcon(this@MainActivity,icon,if(active)purple else ink)
-        drawable.setBounds(0,0,dp(22),dp(22));setCompoundDrawables(drawable,null,null,null)
-        contentDescription=label;tooltipText=label;isClickable=true;isFocusable=true
-        background=Studio.ripple(this@MainActivity,if(active)Color.rgb(48,38,64)else Color.TRANSPARENT,false)
-        setOnClickListener {action()}
+    private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=StudioIconButton(this,icon,label,active).apply {setOnClickListener {action()}}
+    private fun appMenu() {
+        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů")) {_,index->
+            if(index==0)AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setMessage("Verze ${BuildConfig.VERSION_NAME}\n\nOptické měření, skenování štítků a rozpoznávání zvířat.\n\nSnímky se zpracovávají v telefonu. Online katalogy a konektor vozidel používají síť po tvém zadání. Rychlosti jsou experimentální a vyžadují správné měřítko.\n\nRabbitHollow / Patrik Djasník").setPositiveButton("Zavřít",null).show()
+            else {
+                val body=assets.open("licenses/EfficientDet-Apache-2.0.txt").bufferedReader().use {it.readText()}
+                AlertDialog.Builder(this).setTitle("Licence modelů").setView(ScrollView(this).apply {addView(text(body,12f,muted).apply {setPadding(dp(22),dp(12),dp(22),dp(12));setTextIsSelectable(true)})}).setPositiveButton("Zavřít",null).show()
+            }
+        }.setNegativeButton("Zavřít",null).show()
     }
     private fun toggleInspector() {
         inspectorVisible=!inspectorVisible
@@ -289,7 +302,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         if(::zoomText.isInitialized)zoomText.text="%.1f×".format(Locale.ROOT,state.zoom)
         zoomBar?.progress=(ZoomScale.progress(state.zoom.toDouble(),state.minZoom.toDouble(),state.maxZoom.toDouble())*100).roundToInt()
         torchControl?.let {control->
-            (control.compoundDrawables[0] as? StudioIcon)?.let {it.iconColor=if(state.torch)purple else ink;it.invalidateSelf()}
+            control.setActive(state.torch)
             control.contentDescription=if(state.torch)"Vypnout přisvícení"else "Zapnout přisvícení"
         }
     }
@@ -308,8 +321,8 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
         cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
-        val summary=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
-        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VEHICLE->"Prověření vozidla"},17f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+        val summary=LinearLayout(this).apply {tag="results-heading";gravity=Gravity.CENTER_VERTICAL;isBaselineAligned=false}
+        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
         metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",26f,purple)
         subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else "detekovaných osob a vozidel",11f,muted)
         if(tool!=Tool.VEHICLE)summary.addView(metric)
@@ -329,17 +342,18 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 if(tool==Tool.NATURE)renderNatureModes()
                 if(flying)renderAirPanel() else if(calibrating)renderCalibrationEditor() else {
                 measurementHint=text("",12f,purple,true).apply {
-                    contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.shape(this@MainActivity,Studio.raised,true,8f)
+                    contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.row(this@MainActivity)
                 }
                 inspector.addView(measurementHint);addGap(inspector,10)
                 section(inspector,if(tool==Tool.NATURE)"Aktivní zvířata · klepni pro informace"else "Aktivní stopy");inspector.addView(rows);addGap(inspector,8)
                 inspector.addView(button(if(moving)"Znovu automaticky zaměřit"else "Nastavit měřenou plochu",if(moving)!metricReady else calibration==null){if(moving)resetAutomaticCalibration()else calibrationDialog()});addGap(inspector,12)
                 section(inspector,"Kalibrace a měřítko")
-                val modes=LinearLayout(this)
-                modes.addView(button("Automaticky",moving) { changeMotion(true) },LinearLayout.LayoutParams(0,dp(48),1f).apply {rightMargin=dp(6)})
-                modes.addView(button("Ruční",!moving) { changeMotion(false) },LinearLayout.LayoutParams(0,dp(48),1f))
+                val modes=LinearLayout(this).apply {isBaselineAligned=false;gravity=Gravity.CENTER_VERTICAL}
+                modes.addView(modeButton("Automaticky",moving) { changeMotion(true) },LinearLayout.LayoutParams(0,-2,1f).apply {rightMargin=dp(6)})
+                modes.addView(modeButton("Ruční",!moving) { changeMotion(false) },LinearLayout.LayoutParams(0,-2,1f))
                 inspector.addView(modes);addGap(inspector,12)
-                inspector.addView(text(if(moving)"AR samo určí metry a vyhledá stabilní vodorovnou plochu pod kamerou. Zamiř na zem a krátce telefonem pomalu pohybuj. Ověř fialově vyznačenou plochu; jinou zem můžeš vybrat klepnutím. Funguje i z pevného telefonu po počátečním zaměření. Vyžaduje připravené Služby Google Play pro AR." else "Záložní režim bez AR: upevni telefon, zadej změřené rozměry a vyber 4 rohy rovné plochy. Před použitím můžeš rohy přetáhnout a zkontrolovat mřížku.",12f,muted))
+                val groundGuide=if(moving)"AR samo určí metry a vyhledá stabilní vodorovnou plochu pod kamerou. Zamiř na zem a krátce telefonem pomalu pohybuj. Ověř fialově vyznačenou plochu; jinou zem můžeš vybrat klepnutím. Funguje i z pevného telefonu po počátečním zaměření. Vyžaduje připravené Služby Google Play pro AR." else "Záložní režim bez AR: upevni telefon, zadej změřené rozměry a vyber 4 rohy rovné plochy. Před použitím můžeš rohy přetáhnout a zkontrolovat mřížku."
+                inspector.addView(button("Podmínky měření"){AlertDialog.Builder(this).setTitle("Měření po zemi").setMessage(groundGuide).setPositiveButton("Zavřít",null).show()})
                 addGap(inspector,12);inspector.addView(button("Diagnostika měření"){diagnosticsDialog()})
                 inspector.addView(text("Orientační měření · metrologicky neověřeno",10f,muted).apply {setPadding(0,dp(12),0,0)})
                 if(tool==Tool.NATURE) {
@@ -357,7 +371,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             Tool.VEHICLE -> renderVehiclePanel()
         }
         if(tool!=Tool.VEHICLE) {
-            fun control(v: View,width: Int=48) {controls.addView(v,LinearLayout.LayoutParams(dp(width),dp(48)).apply {rightMargin=dp(3)})}
+            fun control(v: View,width: Int=48) {
+                if(v is TextView){v.minWidth=dp(width);v.minHeight=dp(48);v.setSingleLine(true);v.setHorizontallyScrolling(false);v.ellipsize=null;v.setLineSpacing(0f,1f)}
+                val params=if(v is TextView)LinearLayout.LayoutParams(-2,-2)else LinearLayout.LayoutParams(dp(width),dp(48))
+                controls.addView(v,params.apply {rightMargin=dp(4)})
+            }
             if(calibrating) {
                 calibrationUndo=button("Zpět"){calibrationDraft?.undo();calibrationNotice=null;refreshCalibrationEditor()}.also {control(it,64)}
                 control(button("Zrušit"){invalidateCalibration();renderTool()},72)
@@ -483,7 +501,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun visionFailure(error: Throwable,version: Int,currentTool: Tool) {
         if(version!=epoch.get())return
         diagnostics.failure("${error.javaClass.simpleName}: ${error.message.orEmpty()}")
-        Log.e("FieldVision","Analýza selhala",error)
+        Log.e("VeloScopeVision","Analýza selhala",error)
         runOnUiThread {
             if(version!=epoch.get() || !active)return@runOnUiThread
             hud.targets=emptyList()
@@ -511,9 +529,9 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         rows.removeAllViews()
         if(scans.isEmpty())rows.addView(text("Zamiř na několik štítků.\nVýsledky se uloží do telefonu.",12f,muted))
         scans.values.toList().takeLast(10).reversed().forEach { scan ->
-            val row=stack().apply {setPadding(dp(12),dp(12),dp(12),dp(12));background=Studio.ripple(this@MainActivity,Studio.raised);isClickable=true;isFocusable=true;setOnClickListener {showLabel(scan)}}
+            val row=stack().apply {setPadding(dp(12),dp(12),dp(12),dp(12));background=Studio.row(this@MainActivity);isClickable=true;isFocusable=true;setOnClickListener {showLabel(scan)}}
             row.addView(text(scan.format,9f,purple,true));addGap(row,5);row.addView(mono(scan.raw.replace('\u001d','|').take(50),12f))
-            rows.addView(row,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(7)})
+            rows.addView(row,LinearLayout.LayoutParams(-1,-2))
         }
     }
     private fun applyVehicles(vehicles: List<TrackedVehicle>,time: Double) {
@@ -522,15 +540,13 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"${if(tool==Tool.NATURE)MotionClasses.name(t.vehicle.label)+" "else ""}#${t.id} ${readout(t)}","${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}",groundAvailable=if(metricReady && MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))t.vehicle.ground!=null else null) }
         hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate();metric.text="${vehicles.size}"
         subtitle.text="${vehicles.count { it.speedKmh!=null }} s odhadem rychlosti"
-        rows.removeAllViews()
-        if(vehicles.isEmpty())rows.addView(text(if(tool==Tool.NATURE)"Zatím bez zvířete. Zkus větší objekt v dobrém světle; drobného vzdáleného ptáka model nemusí zachytit."else "Zatím bez detekce. Zkus osobu nebo auto blíž, celé v záběru a za dobrého světla.",12f,muted))
-        vehicles.take(8).forEach { t ->
-            val row=stack().apply {setPadding(0,dp(8),0,dp(8))}
-            row.addView(mono("#${t.id}  ${readout(t)}",14f))
-            row.addView(text("${MotionClasses.name(t.vehicle.label)} · ${t.samples}/${t.requiredSamples} poloh · %.1f s${if(t.lowFps)" · nízké FPS"else ""}".format(Locale.ROOT,t.spanSeconds),10f,muted))
-            if(t.speedKmh==null)row.addView(text(if(tool==Tool.NATURE && !MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))"Pro ptáka v letu zvol Let. Měření na zemi vyžaduje potvrzení níže."else t.state.explanation,10f,muted).apply {setPadding(0,dp(4),0,0)})
-            if(tool==Tool.NATURE){row.minimumHeight=dp(64);row.background=Studio.ripple(this,Studio.raised);row.setPadding(dp(10),dp(10),dp(10),dp(10));row.isFocusable=true;row.contentDescription="Informace: ${MotionClasses.name(t.vehicle.label)} #${t.id}";row.setOnClickListener {showAnimal(t.vehicle.label,t.vehicle.confidence,t.id,readout(t))}}
-            rows.addView(row)
+        bindTrackRows(vehicles,if(tool==Tool.NATURE)"Zatím bez zvířete. Zkus větší objekt v dobrém světle; drobného vzdáleného ptáka model nemusí zachytit."else "Zatím bez detekce. Zkus osobu nebo auto blíž, celé v záběru a za dobrého světla.") {row,t->
+            rowText(row,0,"#${t.id}  ${readout(t)}")
+            rowText(row,1,"${MotionClasses.name(t.vehicle.label)} · ${t.samples}/${t.requiredSamples} poloh · %.1f s${if(t.lowFps)" · nízké FPS"else ""}".format(Locale.ROOT,t.spanSeconds))
+            rowText(row,2,if(t.speedKmh!=null)""else if(tool==Tool.NATURE && !MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))"Pro ptáka v letu zvol Let. Měření na zemi vyžaduje potvrzení níže."else t.state.explanation)
+            if(tool==Tool.NATURE){row.isFocusable=true;row.contentDescription="Informace: ${MotionClasses.name(t.vehicle.label)} #${t.id}";row.setOnClickListener {showAnimal(t.vehicle.label,t.vehicle.confidence,t.id,readout(t))}}
+        }
+        vehicles.forEach {t->
             if(tool==Tool.SPEED && t.speedKmh!=null && time-(lastSpeedSaved[t.id] ?: Double.NEGATIVE_INFINITY)>=1 && speedRows.size<5000) {
                 lastSpeedSaved[t.id]=time
                 speedRows.add(arrayOf(Instant.now().toString(),t.id.toString(),t.vehicle.label,"%.2f".format(Locale.ROOT,t.speedKmh),if(moving)"ar_automaticky_experimentalni" else "pevna_kamera",t.samples.toString()))
@@ -547,6 +563,29 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             else->updateMeasurementHint("Sbírám platné polohy · ${vehicles.maxOf {it.samples}}/${vehicles.maxOf {it.requiredSamples}}","Krátký výpadek polohy měření pozastaví. Při nízkých FPS sbírám delší časový úsek.")
         }
     }
+    private fun rowText(row: LinearLayout,index: Int,value: String) {
+        val view=row.getChildAt(index) as TextView
+        if(view.text.toString()!=value)view.text=value
+        view.visibility=if(value.isBlank())View.GONE else View.VISIBLE
+    }
+    private fun bindTrackRows(items: List<TrackedVehicle>,empty: String,bind: (LinearLayout,TrackedVehicle)->Unit) {
+        val ordered=items.sortedBy {it.id};val keys=ordered.map {"track-row-${it.id}"}.toSet()
+        for(i in rows.childCount-1 downTo 0)if(rows.getChildAt(i).tag !in keys)rows.removeViewAt(i)
+        if(ordered.isEmpty()) {
+            if(rows.childCount==0)rows.addView(text(empty,12f,muted).apply {tag="empty-tracks"})
+            return
+        }
+        ordered.forEachIndexed {index,item->
+            val key="track-row-${item.id}"
+            val row=rows.findViewWithTag<LinearLayout>(key) ?: stack().apply {
+                tag=key;minimumHeight=dp(64);setPadding(dp(4),dp(12),dp(4),dp(12));background=Studio.row(this@MainActivity)
+                addView(mono("",14f));addView(text("",11f,muted).apply {setPadding(0,dp(4),0,0)});addView(text("",11f,muted).apply {setPadding(0,dp(4),0,0)})
+                rows.addView(this,LinearLayout.LayoutParams(-1,-2))
+            }
+            if(rows.indexOfChild(row)!=index){rows.removeView(row);rows.addView(row,index)}
+            bind(row,item)
+        }
+    }
     private fun resetNatureTracking() {
         airMotion.reset();airRanges.clear();latestAnimals=emptyList();latestAir=emptyMap();stationaryGate.reset()
     }
@@ -556,16 +595,16 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         diagnostics.clear();lastScheduled=0;hud.mapping=null;hud.bitmap=null;renderTool();startCamera()
     }
     private fun renderNatureModes() {
-        val modes=LinearLayout(this)
-        modes.addView(button("Země",!animalAir){changeAnimalMode(false)},LinearLayout.LayoutParams(0,dp(48),1f).apply {rightMargin=dp(6)})
-        modes.addView(button("Let",animalAir){changeAnimalMode(true)},LinearLayout.LayoutParams(0,dp(48),1f))
+        val modes=LinearLayout(this).apply {isBaselineAligned=false;gravity=Gravity.CENTER_VERTICAL}
+        modes.addView(modeButton("Země",!animalAir){changeAnimalMode(false)},LinearLayout.LayoutParams(0,-2,1f).apply {rightMargin=dp(6)})
+        modes.addView(modeButton("Let",animalAir){changeAnimalMode(true)},LinearLayout.LayoutParams(0,-2,1f))
         inspector.addView(modes);addGap(inspector,10)
     }
     private fun renderAirPanel() {
-        measurementHint=text("",12f,purple,true).apply {contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.shape(this@MainActivity,Studio.raised,true,8f)}
+        measurementHint=text("",12f,purple,true).apply {contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.row(this@MainActivity)}
         inspector.addView(measurementHint);addGap(inspector,10)
         section(inspector,"Ptáci · klepni pro vzdálenost a informace");inspector.addView(rows);addGap(inspector,10)
-        inspector.addView(text("Telefon musí stát na pevné opoře, při letu s ním neotáčej. Každý pták má vlastní vzdálenost, kterou zadáš v jeho kartě. Bez ní ukážu jen °/s. Odhad km/h je pouze příčná složka; pohyb k tobě nebo od tebe z něj nezjistíš. Vzdálenost průběžně ověřuj. Optika je odhadnutá z údajů kamery, jen při 1×; chybná vzdálenost přímo zkreslí km/h. IMU nezachytí každý posun telefonu.",12f,muted))
+        inspector.addView(button("Podmínky měření letu"){AlertDialog.Builder(this).setTitle("Let · pevný telefon").setMessage("Telefon musí stát na pevné opoře, při letu s ním neotáčej. Každý pták má vlastní vzdálenost, kterou zadáš v jeho kartě. Bez ní ukážu jen °/s. Odhad km/h je pouze příčná složka; pohyb k tobě nebo od tebe z něj nezjistíš. Vzdálenost průběžně ověřuj. Optika je odhadnutá z údajů kamery, jen při 1×; chybná vzdálenost přímo zkreslí km/h. IMU nezachytí každý posun telefonu.").setPositiveButton("Zavřít",null).show()})
         addGap(inspector,10);inspector.addView(button("Offline atlas · 10 kategorií"){animalCatalog()})
         addGap(inspector,8);inspector.addView(button("Diagnostika měření"){diagnosticsDialog()})
         updateAirHint()
@@ -602,20 +641,14 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             }
             hud.targets=animals.map {t->HudTarget(t.vehicle.box,"${MotionClasses.name(t.vehicle.label)} #${t.id} ${value(t)}","Druh / plemeno neurčeno",key="animal-${t.id}")}
             hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate();metric.text="${animals.size}"
-            subtitle.text="${air.values.count {it.transverseKmh!=null}} s odhadem příčné rychlosti · klepni na kartu"
-            rows.removeAllViews()
-            if(animals.isEmpty())rows.addView(text("Zatím bez zvířete. Model potřebuje dostatečně velký a ostrý objekt v obrazu.",12f,muted))
-            animals.take(10).forEach {t->
+            subtitle.text="${air.values.count {it.transverseKmh!=null}} s odhadem příčné rychlosti · klepni pro detail"
+            bindTrackRows(animals,"Zatím bez zvířete. Model potřebuje dostatečně velký a ostrý objekt v obrazu.") {row,t->
                 val a=air[t.id]
-                val row=stack().apply {
-                    minimumHeight=dp(72);setPadding(dp(10),dp(10),dp(10),dp(10));background=Studio.ripple(this@MainActivity,Studio.raised);isFocusable=true
-                    contentDescription="Informace: ${MotionClasses.name(t.vehicle.label)} #${t.id}";setOnClickListener {showAnimal(t.vehicle.label,t.vehicle.confidence,t.id,value(t))}
-                }
-                row.addView(text("${MotionClasses.name(t.vehicle.label).uppercase(Locale.ROOT)} #${t.id} · ${(t.vehicle.confidence*100).roundToInt()} % model",10f,purple,true));addGap(row,5)
-                row.addView(mono(value(t),13f))
-                row.addView(text(if(a==null)"Pozemní zvíře měř v režimu Země."else "${a.samples} poloh · %.1f s · ${airRanges[t.id]?.let {"zadáno $it m"} ?: "vzdálenost nezadána"}".format(Locale.ROOT,a.spanSeconds),10f,muted))
-                if(a!=null && a.transverseKmh==null)row.addView(text(a.state.detail,10f,muted))
-                rows.addView(row,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(6)})
+                row.contentDescription="Informace: ${MotionClasses.name(t.vehicle.label)} #${t.id}";row.isFocusable=true
+                row.setOnClickListener {showAnimal(t.vehicle.label,t.vehicle.confidence,t.id,value(t))}
+                rowText(row,0,"${MotionClasses.name(t.vehicle.label)} #${t.id} · ${value(t)}")
+                rowText(row,1,if(a==null)"Pozemní zvíře měř v režimu Země."else "${a.samples} poloh · %.1f s · ${airRanges[t.id]?.let {"zadáno $it m"} ?: "vzdálenost nezadána"}".format(Locale.ROOT,a.spanSeconds))
+                rowText(row,2,if(a!=null && a.transverseKmh==null)a.state.detail else "")
             }
             updateAirHint()
         }
@@ -653,7 +686,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         val form=detailForm()
         form.addView(text("Skutečná přibližná vzdálenost od telefonu k ptákovi #$id v metrech. Platí jen pro tuto stopu, při přiblížení / vzdálení ji oprav. Bez ní zůstane pouze °/s. Nezadávej výšku nad zemí. Stejná vzdálenost se nepřenáší na jiné ptáky.",12f,muted))
         val distance=input("Vzdálenost 1–2 000 m",airRanges[id]?.toString().orEmpty(),true).apply {contentDescription="Vzdálenost ptáka v metrech"};form.addView(distance)
-        val dialog=AlertDialog.Builder(this).setTitle("Pták #$id · vzdálenost").setView(ScrollView(this).apply {addView(form)}).setNegativeButton("Zrušit",null).setNeutralButton("Bez vzdálenosti"){_,_->airRanges.remove(id);epoch.incrementAndGet();airMotion.reset();latestAir=emptyMap();hud.targets=emptyList();clearSpeedReadout();updateAirHint()}.setPositiveButton("Použít",null).create()
+        val dialog=AlertDialog.Builder(this).setTitle("Pták #$id · vzdálenost").setView(ScrollView(this).apply {addView(form)}).setNegativeButton("Zrušit",null).setNeutralButton("Jen °/s"){_,_->airRanges.remove(id);epoch.incrementAndGet();airMotion.reset();latestAir=emptyMap();hud.targets=emptyList();clearSpeedReadout();updateAirHint()}.setPositiveButton("Použít",null).create()
         dialog.setOnShowListener {dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val metres=distance.text.toString().trim().replace(',','.').toDoubleOrNull()
             when {
@@ -685,10 +718,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         hud.measurementNote=headline;hud.postInvalidate();setStatus(explanation)
     }
     private fun diagnosticsDialog() {
-        val report="Field ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\nAndroid ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT}\nRežim: ${if(flying)"let / pevná kamera / odhad příčně"else if(usingAr)"automatická kalibrace / AR"else "pevná kamera"}\nStav AR: ${if(usingAr)arStatus else "nepoužívá se"}\nAR plochy: ${if(usingAr)ar?.diagnosticsText ?: "čekám" else "nepoužívá se"}\nKamera: ${if(latestCamera.running && !usingAr)"běží"else if(usingAr)"viz stav AR pod obrazem"else "čeká / není otevřená"}\nNáhled: ${latestCamera.preview}\nAnalýza: ${latestCamera.analysis}\nZarovnání nyní: ${if(hud.mapping!=null)"ano"else "ne"}\nMetrická plocha: ${if(!flying && (if(usingAr)metricReady else calibration!=null))"nastavena"else "chybí"}\n\n${diagnostics.snapshot().text()}\n\nPodporované objekty: ${if(tool==Tool.NATURE)Animals.entries.joinToString {it.name}else "osoba, jízdní kolo, auto, motocykl, autobus, nákladní auto"}. Když přibývají analýzy bez detekcí, zkus větší a lépe osvětlený objekt. Při chybě opiš její text."
+        val report="VeloScope ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\nAndroid ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT}\nRežim: ${if(flying)"let / pevná kamera / odhad příčně"else if(usingAr)"automatická kalibrace / AR"else "pevná kamera"}\nStav AR: ${if(usingAr)arStatus else "nepoužívá se"}\nAR plochy: ${if(usingAr)ar?.diagnosticsText ?: "čekám" else "nepoužívá se"}\nKamera: ${if(latestCamera.running && !usingAr)"běží"else if(usingAr)"viz stav AR pod obrazem"else "čeká / není otevřená"}\nNáhled: ${latestCamera.preview}\nAnalýza: ${latestCamera.analysis}\nZarovnání nyní: ${if(hud.mapping!=null)"ano"else "ne"}\nMetrická plocha: ${if(!flying && (if(usingAr)metricReady else calibration!=null))"nastavena"else "chybí"}\n\n${diagnostics.snapshot().text()}\n\nPodporované objekty: ${if(tool==Tool.NATURE)Animals.entries.joinToString {it.name}else "osoba, jízdní kolo, auto, motocykl, autobus, nákladní auto"}. Když přibývají analýzy bez detekcí, zkus větší a lépe osvětlený objekt. Při chybě opiš její text."
         val view=text(report,13f).apply {setPadding(dp(22),dp(12),dp(22),dp(18));setTextIsSelectable(true)}
         AlertDialog.Builder(this).setTitle("Diagnostika měření").setView(ScrollView(this).apply {addView(view)}).setPositiveButton("Zavřít",null)
-            .setNeutralButton("Kopírovat"){_,_->getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Diagnostika Field",report));setStatus("Diagnostika zkopírována; neobsahuje snímky ani čárové kódy.")}.show()
+            .setNeutralButton("Kopírovat"){_,_->getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Diagnostika VeloScope",report));setStatus("Diagnostika zkopírována; neobsahuje snímky ani čárové kódy.")}.show()
     }
     private fun clearSpeedReadout() {if(measuring && ::rows.isInitialized){rows.removeAllViews();metric.text="—";subtitle.text="čekám na nové platné měření"}}
     private fun invalidateCalibration() {
@@ -703,7 +736,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun calibrationDialog() {
         if(moving){AlertDialog.Builder(this).setTitle("Automatická kalibrace AR").setMessage("1. Zamiř na rovnou zem s viditelnou strukturou.\n2. Krátce a pomalu telefonem pohybuj.\n3. AR vyhledá stabilní rovinu a určí měřítko v metrech.\n\nOvěř fialově vyznačenou zem. Pokud je vybraná jiná plocha, klepni na správnou. Bez nalezené plochy se km/h nezobrazí. Pro offline AR musí být předem připravené Služby Google Play pro AR včetně profilu telefonu; první příprava může potřebovat internet.")
-            .setPositiveButton("Znovu zaměřit"){_,_->resetAutomaticCalibration()}.setNeutralButton("Ruční 4 rohy"){_,_->changeMotion(false);calibrationDialog()}.setNegativeButton("Zavřít",null).show();return}
+            .setPositiveButton("Zaměřit"){_,_->resetAutomaticCalibration()}.setNeutralButton("Ruční"){_,_->changeMotion(false);calibrationDialog()}.setNegativeButton("Zavřít",null).show();return}
         val form=stack().apply {setPadding(dp(22),dp(8),dp(22),0)}
         form.addView(text("Záložní kalibrace bez AR. Telefon upevni. Zadej skutečně změřenou šířku a délku obdélníku na rovné zemi. Potom tě provedu 4 rohy; body půjde přetáhnout s lupou. Poslední rozměry případně nahraď rozměry této plochy.",13f,muted))
         form.addView(text("ŠÍŘKA · metry",10f,purple,true))
@@ -722,7 +755,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         } };dialog.show()
     }
     private fun renderCalibrationEditor() {
-        calibrationQuality=text("",12f,purple,true).apply {contentDescription="Kontrola kalibrace";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.shape(this@MainActivity,Studio.raised,true,8f)}
+        calibrationQuality=text("",12f,purple,true).apply {contentDescription="Kontrola kalibrace";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.row(this@MainActivity)}
         inspector.addView(calibrationQuality);addGap(inspector,8)
         inspector.addView(text("1 bližší levý → 2 bližší pravý → 3 vzdálenější pravý → 4 vzdálenější levý.\nPodrž prst pro lupu. Očíslované body přetáhni pro opravu; změny se použijí až tlačítkem Použít.",11f,muted));addGap(inspector,10)
         inspector.addView(button("Začít body znovu"){calibrationDraft?.clear();calibrationNotice=null;hud.selectedCorner=-1;refreshCalibrationEditor()})
@@ -770,6 +803,8 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun setStatus(message: String) { runOnUiThread { if(::status.isInitialized && status.text.toString()!=message)status.text=message } }
     private fun input(hint: String,value: String="",decimal: Boolean=false)=EditText(this).apply {
         this.hint=hint;setText(value);textSize=14f;setTextColor(ink);setHintTextColor(muted);setSingleLine()
+        setPadding(dp(12),dp(16),dp(12),dp(16));background=Studio.row(this@MainActivity)
+        layoutParams=LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(8)}
         inputType=if(decimal)InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT
         minHeight=dp(48)
     }
@@ -786,7 +821,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         }else if(tool==Tool.SCAN)buildString {
             appendLine(Labels.csv("format","hodnota","prvni_sken_utc"));scans.values.forEach {appendLine(Labels.csv(it.format,it.raw,it.firstSeen))}
         } else buildString {appendLine(Labels.csv("cas_utc","stopa_id","trida","odhad_kmh","rezim","pocet_vzorku"));speedRows.forEach {appendLine(Labels.csv(*it))}}
-        export.launch("RabbitHollow-${if(tool==Tool.SCAN)"skeny"else if(tool==Tool.NATURE)"zvirata"else "rychlost"}-${System.currentTimeMillis()}.csv")
+        export.launch("VeloScope-${if(tool==Tool.SCAN)"skeny"else if(tool==Tool.NATURE)"zvirata"else "rychlost"}-${System.currentTimeMillis()}.csv")
     }
     private fun infoRow(parent: LinearLayout,label: String,value: String?) {
         val content=value?.takeIf {it.isNotBlank() && it!="null"}
@@ -794,7 +829,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         parent.addView(text(content ?: "Nezjištěno",14f,if(content==null)muted else ink).apply {setTextIsSelectable(true);setLineSpacing(dp(4).toFloat(),1f);setPadding(0,0,0,dp(13))})
         parent.addView(View(this).apply {setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
     }
-    private fun detailForm()=stack().apply {setPadding(dp(22),0,dp(22),dp(18))}
+    private fun detailForm()=stack().apply {setPadding(dp(22),dp(10),dp(22),dp(20))}
     private fun showLabel(scan: SavedScan) {
         val parsed=Labels.parse(scan.raw)
         val gtin=Labels.gtinFromScan(scan.raw,scan.format)
@@ -812,7 +847,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         val productCode=gtin ?: runCatching { JSONObject(scan.raw).takeIf {it.optString("schema")=="rabbithollow.label.v1"}?.optString("productCode") }.getOrNull()?.takeIf {it.isNotBlank()}
         val catalogKey=productCode ?: scan.raw
         addGap(form,12)
-        form.addView(button("Karta zboží",true) {productCard(catalogKey)})
+        form.addView(button("Detail zboží",true) {productCard(catalogKey)})
         if(Labels.normalizeVin(scan.raw)!=null) {addGap(form,8);form.addView(button("Prověřit VIN") {switchTool(Tool.VEHICLE);vehicleIdentifier?.setText(scan.raw)})}
         AlertDialog.Builder(this).setTitle("Detail etikety").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Zavřít",null).show()
     }
@@ -852,7 +887,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         }
         form.addView(online);addGap(form,8);form.addView(note)
         infoRow(form,"DATA A LICENCE","Open Food Facts / Open Prices · ODbL · komunitní data")
-        AlertDialog.Builder(this).setTitle("Karta zboží").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Zavřít",null).show()
+        AlertDialog.Builder(this).setTitle("Detail zboží").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Zavřít",null).show()
     }
     private fun catalogForm(code: String) {
         val form=detailForm();val current=store.get("catalog",code)

@@ -140,7 +140,7 @@ class StudioUiTest {
         dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val text=activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString()
-        assertTrue(text.contains("Field ${BuildConfig.VERSION_NAME}"));assertTrue(text.contains("Metrická plocha:"));assertTrue(text.contains("Dokončené analýzy:"))
+        assertTrue(text.contains("VeloScope ${BuildConfig.VERSION_NAME}"));assertTrue(text.contains("Metrická plocha:"));assertTrue(text.contains("Dokončené analýzy:"))
         controller.stop().destroy()
     }
     @Test fun footMarkerDistinguishesValidGroundFromAnUnmappedPosition() {
