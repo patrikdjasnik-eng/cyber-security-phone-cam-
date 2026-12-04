@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+.env*
+app/src/main/assets/*.tflite
+__pycache__/
+*.py[cod]

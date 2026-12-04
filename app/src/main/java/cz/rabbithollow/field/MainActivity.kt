@@ -1,0 +1,691 @@
+package cz.rabbithollow.field
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.text.InputType
+import android.view.*
+import android.widget.*
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.camera.view.PreviewView
+import cz.rabbithollow.field.core.*
+import org.json.JSONObject
+import java.time.Instant
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.*
+
+/** Nativní pracovní rozhraní. Kamera, databáze a výpočty zůstávají v telefonu. */
+class MainActivity: ComponentActivity(),SensorEventListener {
+    private enum class Tool { SPEED, SCAN, VEHICLE }
+    @Volatile private var tool=Tool.SCAN
+    @Volatile private var moving=false
+    @Volatile private var paused=false
+    @Volatile private var active=false
+    @Volatile private var calibration: RoadCalibration?=null
+    private val epoch=AtomicInteger(0)
+    private val inferenceBusy=AtomicBoolean(false)
+    private val inference=Executors.newSingleThreadExecutor()
+    private val network=Executors.newSingleThreadExecutor()
+    private val persistence=Executors.newSingleThreadExecutor()
+    private val tracker=VehicleTracker()
+    private val diagnostics=PipelineDiagnostics()
+    private var measurementHint: TextView?=null
+    private var metricReady=false
+    private lateinit var store: DataStore
+    private val visionDelegate=lazy {OnDeviceVision(this)}
+    private val vision by visionDelegate
+    private lateinit var feed: CameraFeed
+    private var ar: MovingCamera?=null
+    private lateinit var hud: HudView
+    private lateinit var gl: android.opengl.GLSurfaceView
+    private lateinit var previewView: PreviewView
+    private lateinit var rail: LinearLayout
+    private lateinit var topbar: LinearLayout
+    private lateinit var inspectorScroll: ScrollView
+    private lateinit var cameraMeta: TextView
+    private lateinit var zoomText: TextView
+    private lateinit var cameraPane: LinearLayout
+    private var zoomBar: SeekBar?=null
+    private var torchControl: TextView?=null
+    private var immersive=false
+    private var inspectorVisible=true
+    private var latestCamera=CameraStatus()
+    private lateinit var inspector: LinearLayout
+    private lateinit var rows: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var metric: TextView
+    private lateinit var subtitle: TextView
+    private lateinit var cameraTitle: TextView
+    private lateinit var controls: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var vehicleMain: LinearLayout
+    private lateinit var vehicleScroll: ScrollView
+    private val navs=mutableMapOf<Tool,StudioNav>()
+    private val scans=linkedMapOf<String,SavedScan>()
+    private val speedRows=mutableListOf<Array<String>>()
+    private val lastSpeedSaved=mutableMapOf<Int,Double>()
+    private var lastScheduled=0L
+    private var calibrating=false
+    private var calibrationWidth=3.5
+    private var calibrationLength=20.0
+    private var draftPoints=mutableListOf<V2>()
+    private var token=""
+    private var vehicleIdentifier: EditText?=null
+    private var vehicleResult: TextView?=null
+    private var lookupBusy=false
+    private var permissionRequested=false
+    private var pendingCsv=""
+    private val bg=Studio.background
+    private val ink=Studio.ink
+    private val muted=Studio.muted
+    private val purple=Studio.violet
+    private val line=Studio.line
+    private val permissions=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed -> renderTool();if(allowed)startCamera() else setStatus("Pro tento nástroj je potřeba povolit zadní kameru.") }
+    private val export=registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if(uri!=null)try { contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use { it.write("\uFEFF");it.write(pendingCsv) };setStatus("CSV export byl uložen.") }
+        catch(_:Exception){setStatus("Export se nepodařilo uložit. Zkus jiné umístění.")}
+        pendingCsv=""
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.statusBarColor=bg;window.navigationBarColor=ink
+        WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars=false
+        store=DataStore(this)
+        store.scans().forEach { scans[key(it.raw,it.format)]=it }
+        buildUi()
+        feed=CameraFeed(this,previewView,{frame->accept(frame)},{state->cameraState(state)},{message->setStatus(message)},{success->hud.focusResult(success)})
+        feed.shouldAnalyze={active && tool!=Tool.VEHICLE && !paused && !inferenceBusy.get()}
+        feed.diagnostics=diagnostics
+        feed.setQuality(runCatching {CameraQuality.valueOf(getSharedPreferences("camera",MODE_PRIVATE).getString("quality","BALANCED")!!)}.getOrDefault(CameraQuality.BALANCED))
+        hud.onFocus={x,y->if(tool!=Tool.SPEED || !moving){hud.focusAt(x,y);feed.focus(x,y)}}
+        hud.onPinch={scale->if(tool!=Tool.SPEED || !moving){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(latestCamera.zoom*scale)}}
+        hud.onPoint={ p ->
+            if(tool==Tool.SPEED && moving)ar?.selectPlane(p)
+            else if(calibrating && draftPoints.size<4) {
+                draftPoints.add(p);hud.corners=draftPoints.toList();hud.invalidate()
+                if(draftPoints.size==4)finishCalibration() else updateMeasurementHint("Kalibrace · bod ${draftPoints.size+1}/4", "Označ další roh obdélníku po obvodu.")
+            }
+        }
+        renderTool()
+    }
+    override fun onResume() {
+        super.onResume();active=true
+        getSystemService(SensorManager::class.java).let { sm ->
+            listOf(Sensor.TYPE_GYROSCOPE,Sensor.TYPE_LINEAR_ACCELERATION).forEach { type -> sm.getDefaultSensor(type)?.let { sm.registerListener(this,it,SensorManager.SENSOR_DELAY_UI) } }
+        }
+        if(::feed.isInitialized)startCamera()
+    }
+    override fun onPause() {
+        active=false;epoch.incrementAndGet()
+        if(::feed.isInitialized)feed.stop()
+        ar?.stop()
+        invalidateCalibration()
+        getSystemService(SensorManager::class.java).unregisterListener(this)
+        super.onPause()
+    }
+    override fun onDestroy() {
+        feed.close();ar?.close();if(visionDelegate.isInitialized())inference.execute {vision.close()};inference.shutdown();network.shutdown();persistence.shutdown()
+        token="";super.onDestroy()
+    }
+    private fun dp(value: Int)=(value*resources.displayMetrics.density).roundToInt()
+    private fun shape(color: Int,radius: Int=8,stroke: Boolean=false)=GradientDrawable().apply { setColor(color);cornerRadius=dp(radius).toFloat();if(stroke)setStroke(dp(1),line) }
+    private fun text(value: String,size: Float=14f,color: Int=ink,bold: Boolean=false)=TextView(this).apply {
+        text=value;textSize=size;setTextColor(color);typeface=Typeface.create(if(bold)"sans-serif-medium" else "sans-serif",Typeface.NORMAL)
+        includeFontPadding=false
+    }
+    private fun mono(value: String,size: Float=13f,color: Int=ink)=text(value,size,color).apply { typeface=Typeface.create("monospace",Typeface.NORMAL) }
+    private fun button(label: String,accent: Boolean=false,action: ()->Unit)=text(label,12f,if(accent)Color.WHITE else ink,true).apply {
+        gravity=Gravity.CENTER;minHeight=dp(48);setPadding(dp(14),dp(12),dp(14),dp(12))
+        background=Studio.ripple(this@MainActivity,if(accent)Studio.accent else Studio.raised,!accent)
+        isClickable=true;isFocusable=true;contentDescription=label
+        setOnClickListener { action() }
+    }
+    private fun stack()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+    private fun addGap(parent: LinearLayout,height: Int=12) { parent.addView(View(this),LinearLayout.LayoutParams(1,dp(height))) }
+    private fun section(parent: LinearLayout,label: String) { parent.addView(text(label.uppercase(Locale.ROOT),10f,muted,true).apply { letterSpacing=.12f });addGap(parent,10) }
+    private fun buildUi() {
+        val root=stack().apply {setBackgroundColor(bg)}
+        ViewCompat.setOnApplyWindowInsetsListener(root) {v,insets->
+            val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets
+        }
+        topbar=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(18),0,dp(14),0)}
+        topbar.addView(text("RH",17f,purple,true).apply {setPadding(0,0,dp(10),0)})
+        topbar.addView(text("FIELD",15f,ink,true).apply {letterSpacing=.15f})
+        topbar.addView(text("  /  PRACOVNÍ OPTIKA",9f,muted,true).apply {letterSpacing=.1f},LinearLayout.LayoutParams(0,-2,1f))
+        topbar.addView(text("●  LOKÁLNÍ ANALÝZA",9f,Studio.green,true))
+        topbar.addView(iconButton("panel","Sbalit panel výsledků") {toggleInspector()},LinearLayout.LayoutParams(dp(48),dp(48)))
+        root.addView(topbar,LinearLayout.LayoutParams(-1,dp(48)))
+        root.addView(View(this).apply {setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
+        val body=LinearLayout(this)
+        rail=stack().apply {setPadding(dp(8),dp(14),dp(8),dp(12));setBackgroundColor(Studio.surface)}
+        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
+            val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
+            navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(-1,dp(70)).apply {bottomMargin=dp(8)})
+        }
+        rail.addView(View(this),LinearLayout.LayoutParams(1,0,1f))
+        rail.addView(mono("0.3",9f,muted).apply {gravity=Gravity.CENTER})
+        body.addView(rail,LinearLayout.LayoutParams(dp(68),-1))
+        content=LinearLayout(this).apply {setPadding(dp(12),dp(9),dp(12),dp(10))}
+        cameraPane=stack()
+        val header=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;setPadding(dp(2),0,dp(4),0)}
+        cameraTitle=text("MULTISKENER",10f,ink,true).apply {letterSpacing=.08f}
+        header.addView(cameraTitle,LinearLayout.LayoutParams(0,-2,1f))
+        cameraMeta=mono("NATIVNÍ NÁHLED",9f,muted);header.addView(cameraMeta)
+        cameraPane.addView(header,LinearLayout.LayoutParams(-1,dp(28)))
+        val stage=FrameLayout(this).apply {background=Studio.shape(this@MainActivity,Color.rgb(7,9,13),true,10f);clipToOutline=true;setPadding(dp(1),dp(1),dp(1),dp(1))}
+        previewView=PreviewView(this)
+        stage.addView(previewView,FrameLayout.LayoutParams(-1,-1))
+        gl=android.opengl.GLSurfaceView(this).apply {visibility=View.INVISIBLE}
+        stage.addView(gl,FrameLayout.LayoutParams(-1,-1))
+        hud=HudView(this);stage.addView(hud,FrameLayout.LayoutParams(-1,-1))
+        stage.addOnLayoutChangeListener {_,l,t,r,b,ol,ot,orr,ob->
+            if(r-l!=orr-ol || b-t!=ob-ot){hud.targets=emptyList();hud.mapping=null}
+        }
+        vehicleMain=stack().apply {setPadding(dp(24),dp(20),dp(24),dp(20));setBackgroundColor(Studio.surface)}
+        vehicleScroll=ScrollView(this).apply {addView(vehicleMain);visibility=View.GONE;setBackgroundColor(Studio.surface)}
+        stage.addView(vehicleScroll,FrameLayout.LayoutParams(-1,-1))
+        cameraPane.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
+        status=text("Připravuji kameru…",10f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(2),dp(6),dp(2),0)}
+        cameraPane.addView(status,LinearLayout.LayoutParams(-1,dp(27)))
+        controls=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+        val toolbar=HorizontalScrollView(this).apply {isHorizontalScrollBarEnabled=false;addView(controls,ViewGroup.LayoutParams(-2,-1))}
+        cameraPane.addView(toolbar,LinearLayout.LayoutParams(-1,dp(52)))
+        content.addView(cameraPane,LinearLayout.LayoutParams(0,-1,1f))
+        inspectorScroll=ScrollView(this).apply {isFillViewport=true;clipToPadding=false;background=Studio.shape(this@MainActivity,Studio.surface,false,10f)}
+        inspector=stack().apply {setPadding(dp(18),dp(18),dp(18),dp(18))}
+        inspectorScroll.addView(inspector)
+        val panelWidth=(resources.configuration.screenWidthDp*.29).toInt().coerceIn(238,300)
+        content.addView(inspectorScroll,LinearLayout.LayoutParams(dp(panelWidth),-1).apply {leftMargin=dp(12)})
+        body.addView(content,LinearLayout.LayoutParams(0,-1,1f))
+        root.addView(body,LinearLayout.LayoutParams(-1,0,1f));setContentView(root)
+    }
+    private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=text("",11f).apply {
+        gravity=Gravity.CENTER;minHeight=dp(48);minimumWidth=dp(48);setPadding(dp(12),dp(12),dp(12),dp(12))
+        val drawable=StudioIcon(this@MainActivity,icon,if(active)purple else ink)
+        drawable.setBounds(0,0,dp(22),dp(22));setCompoundDrawables(drawable,null,null,null)
+        contentDescription=label;tooltipText=label;isClickable=true;isFocusable=true
+        background=Studio.ripple(this@MainActivity,if(active)Color.rgb(48,38,64)else Color.TRANSPARENT,false)
+        setOnClickListener {action()}
+    }
+    private fun toggleInspector() {
+        inspectorVisible=!inspectorVisible
+        if(!inspectorVisible && tool==Tool.VEHICLE)inspectorVisible=true
+        inspectorScroll.visibility=if(inspectorVisible)View.VISIBLE else View.GONE
+        hud.targets=emptyList()
+    }
+    private fun toggleImmersive() {
+        immersive=!immersive
+        topbar.visibility=if(immersive)View.GONE else View.VISIBLE
+        rail.visibility=if(immersive)View.GONE else View.VISIBLE
+        inspectorScroll.visibility=if(!immersive && inspectorVisible)View.VISIBLE else View.GONE
+        val insets=WindowInsetsControllerCompat(window,window.decorView)
+        insets.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if(immersive)insets.hide(WindowInsetsCompat.Type.systemBars())else insets.show(WindowInsetsCompat.Type.systemBars())
+        hud.targets=emptyList()
+    }
+    private fun cameraState(state: CameraStatus) {
+        latestCamera=state
+        if(::cameraMeta.isInitialized)cameraMeta.text=if(state.running)"${state.preview} · ${state.lens.uppercase(Locale.ROOT)}" else "ZADNÍ KAMERA"
+        if(::zoomText.isInitialized)zoomText.text="%.1f×".format(Locale.ROOT,state.zoom)
+        zoomBar?.progress=(ZoomScale.progress(state.zoom.toDouble(),state.minZoom.toDouble(),state.maxZoom.toDouble())*100).roundToInt()
+        torchControl?.let {control->
+            (control.compoundDrawables[0] as? StudioIcon)?.let {it.iconColor=if(state.torch)purple else ink;it.invalidateSelf()}
+            control.contentDescription=if(state.torch)"Vypnout přisvícení"else "Zapnout přisvícení"
+        }
+    }
+    private fun switchTool(next: Tool) {
+        if(tool==next)return
+        epoch.incrementAndGet();feed.stop();ar?.stop();tool=next;paused=false
+        diagnostics.clear();lastScheduled=0
+        hud.bitmap=null;hud.targets=emptyList();invalidateCalibration();renderTool();startCamera()
+    }
+    private fun renderTool() {
+        navs.forEach {(item,v)->v.setActive(item==tool)}
+        inspector.removeAllViews();controls.removeAllViews();hud.arMode=false;zoomBar=null;torchControl=null;measurementHint=null;hud.measurementNote=""
+        hud.paused=paused;hud.pointMode=tool==Tool.SPEED && (moving || calibrating)
+        hud.hint=if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(moving)"VYBER ROVINU VOZOVKY"else "ZAMIŘ NA PROVOZ"
+        vehicleScroll.visibility=if(tool==Tool.VEHICLE)View.VISIBLE else View.GONE
+        gl.visibility=if(tool==Tool.SPEED && moving)View.VISIBLE else View.INVISIBLE
+        previewView.visibility=if(tool==Tool.SPEED && moving)View.INVISIBLE else View.VISIBLE
+        cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / POHYB · EXPERIMENTÁLNÍ" else "PROVOZ / STANOVIŠTĚ";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
+        section(inspector,when(tool){Tool.SCAN->"01 / SKLAD";Tool.SPEED->"02 / PROVOZ";Tool.VEHICLE->"03 / VOZIDLO"})
+        inspector.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->"Dopravní přehled";Tool.VEHICLE->"Prověření vozidla"},19f,ink,true));addGap(inspector,7)
+        inspector.addView(text(when(tool){Tool.SCAN->"Více štítků. Jeden záběr.";Tool.SPEED->"Osoby, kola a vozidla. Vlastní stopy.";Tool.VEHICLE->"VIN nebo registrační značka."},12f,muted));addGap(inspector,20)
+        metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",38f)
+        subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else "detekovaných osob a vozidel",11f,muted)
+        if(tool!=Tool.VEHICLE){inspector.addView(metric);addGap(inspector,4);inspector.addView(subtitle);addGap(inspector,18)}
+        rows=stack()
+        when(tool) {
+            Tool.SCAN -> {
+                section(inspector,"Poslední skeny · klepni pro detail");inspector.addView(rows);renderScanRows()
+                addGap(inspector,14)
+                inspector.addView(button("Evidence tiskáren") { printerForm() });addGap(inspector,8)
+                inspector.addView(button("Vyprázdnit evidenci") { confirmClearScans() })
+                inspector.addView(text("Počet kódů není počet fyzických kusů se stejným EAN.",10f,muted).apply {setPadding(0,dp(12),0,0)})
+            }
+            Tool.SPEED -> {
+                measurementHint=text("",12f,purple,true).apply {
+                    contentDescription="Stav měření";setPadding(dp(12),dp(10),dp(12),dp(10));background=Studio.shape(this@MainActivity,Studio.raised,true,8f)
+                }
+                inspector.addView(measurementHint);addGap(inspector,10)
+                if(!moving){inspector.addView(button("Nastavit měřenou plochu",calibration==null){calibrationDialog()});addGap(inspector,12)}
+                section(inspector,"Způsob měření")
+                val modes=LinearLayout(this)
+                modes.addView(button("Pevná",!moving) { changeMotion(false) },LinearLayout.LayoutParams(0,dp(44),1f).apply {rightMargin=dp(6)})
+                modes.addView(button("Pohyb",moving) { changeMotion(true) },LinearLayout.LayoutParams(0,dp(44),1f))
+                inspector.addView(modes);addGap(inspector,12)
+                inspector.addView(text(if(moving)"Nejdřív vyber nalezenou rovinu země klepnutím do obrazu. Měření z pohybu je experimentální a vyžaduje ověření proti referenci." else "1. Telefon upevni.\n2. Změř obdélník na rovné zemi a označ 4 rohy.\n3. Sleduj objekt uvnitř plochy alespoň 5 snímků. Nohy či kola musí být vidět.",12f,muted))
+                addGap(inspector,12);inspector.addView(button("Diagnostika měření"){diagnosticsDialog()})
+                addGap(inspector,12);section(inspector,"Aktivní stopy");inspector.addView(rows)
+                inspector.addView(text("Orientační měření · metrologicky neověřeno",10f,muted).apply {setPadding(0,dp(12),0,0)})
+                updateMeasurementHint()
+            }
+            Tool.VEHICLE -> renderVehiclePanel()
+        }
+        if(tool!=Tool.VEHICLE) {
+            fun control(v: View,width: Int=48) {controls.addView(v,LinearLayout.LayoutParams(dp(width),dp(48)).apply {rightMargin=dp(3)})}
+            if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)control(button("Povolit kameru",true){permissionRequested=false;startCamera()},136)
+            control(iconButton(if(paused)"play"else "pause",if(paused)"Pokračovat v analýze"else "Pozastavit analýzu",paused){paused=!paused;epoch.incrementAndGet();tracker.reset();hud.targets=emptyList();lastScheduled=0;renderTool()})
+            if(tool==Tool.SPEED && !moving)control(button("Kalibrace",calibration==null){calibrationDialog()},96)
+            control(iconButton("export","Exportovat CSV"){exportCsv()})
+            if(!moving || tool==Tool.SCAN) {
+                control(iconButton("minus","Oddálit na minimum"){changeZoom(0f)})
+                zoomText=mono("%.1f×".format(Locale.ROOT,latestCamera.zoom),12f,ink).apply {gravity=Gravity.CENTER;contentDescription="Aktuální přiblížení"}
+                control(zoomText,47)
+                zoomBar=SeekBar(this).apply {
+                    max=100;progress=(ZoomScale.progress(latestCamera.zoom.toDouble(),latestCamera.minZoom.toDouble(),latestCamera.maxZoom.toDouble())*100).roundToInt()
+                    contentDescription="Přiblížení zadní kamery";thumbTintList=android.content.res.ColorStateList.valueOf(purple);progressTintList=android.content.res.ColorStateList.valueOf(Studio.accent)
+                    setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(view: SeekBar?,value: Int,fromUser: Boolean){if(fromUser)changeZoom(value/100f)}
+                        override fun onStartTrackingTouch(view: SeekBar?)=Unit
+                        override fun onStopTrackingTouch(view: SeekBar?)=Unit
+                    })
+                }
+                control(zoomBar!!,90)
+                control(iconButton("lens","Přepnout zadní objektiv"){invalidateCalibration();epoch.incrementAndGet();feed.nextLens()})
+                if(tool==Tool.SCAN)control(iconButton("torch","Přisvícení",latestCamera.torch){feed.toggleTorch()}.also {torchControl=it})
+            }
+            control(iconButton("settings","Kvalita kamery a expozice"){cameraSettings()})
+            control(iconButton("expand","Celá obrazovka",immersive){toggleImmersive()})
+        }
+    }
+    private fun getAr(): MovingCamera {
+        if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {accept(frame)}},{message->setStatus(message)},{
+            epoch.incrementAndGet();tracker.reset();runOnUiThread {metricReady=false;hud.targets=emptyList();clearSpeedReadout();updateMeasurementHint();hud.invalidate()}
+        }).also {it.shouldAnalyze={active && !paused && !calibrating && !inferenceBusy.get()}}
+        return ar!!
+    }
+    private fun cameraSettings() {
+        val moving=tool==Tool.SPEED && this.moving
+        val form=detailForm()
+        section(form,"OBRAZ / NASTAVENÍ")
+        infoRow(form,"NÁHLED",if(moving)"ARCore · nativní GPU náhled"else latestCamera.preview)
+        infoRow(form,"ANALÝZA",if(moving)"Metrické AR sledování"else latestCamera.analysis)
+        infoRow(form,"OBJEKTIV",if(moving)"ARCore zadní kamera"else latestCamera.lens)
+        if(!moving) {
+            addGap(form,16);section(form,"Profil analýzy")
+            val group=RadioGroup(this)
+            CameraQuality.entries.forEach {quality->
+                group.addView(RadioButton(this).apply {
+                    text=if(quality==CameraQuality.DETAIL)"Detail štítků · až 1920 × 1080"else "Vyvážená · až 1280 × 720"
+                    setTextColor(ink);textSize=13f;isChecked=feed.quality==quality;minHeight=dp(48)
+                    setOnClickListener {
+                        if(feed.quality!=quality){invalidateCalibration();epoch.incrementAndGet();feed.setQuality(quality);getSharedPreferences("camera",MODE_PRIVATE).edit().putString("quality",quality.name).apply()}
+                    }
+                })
+            }
+            form.addView(group)
+            infoRow(form,"EXPOZICE",if(latestCamera.minExposure==latestCamera.maxExposure)"Tento objektiv kompenzaci nepodporuje."else "Jas obrazu uprav podle světla; automatické ostření zůstává aktivní.")
+            if(latestCamera.minExposure!=latestCamera.maxExposure) {
+                val value=mono("%.1f EV".format(Locale.ROOT,latestCamera.exposureIndex*latestCamera.exposureStep),13f,purple);form.addView(value)
+                form.addView(SeekBar(this).apply {
+                    max=latestCamera.maxExposure-latestCamera.minExposure;progress=latestCamera.exposureIndex-latestCamera.minExposure;contentDescription="Kompenzace expozice"
+                    setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(bar: SeekBar?,index: Int,fromUser: Boolean) {if(fromUser){val ev=index+latestCamera.minExposure;value.text="%.1f EV".format(Locale.ROOT,ev*latestCamera.exposureStep);feed.setExposure(ev)}}
+                        override fun onStartTrackingTouch(bar: SeekBar?)=Unit
+                        override fun onStopTrackingTouch(bar: SeekBar?)=Unit
+                    })
+                },LinearLayout.LayoutParams(-1,dp(48)))
+                form.addView(button("Obnovit automatický jas"){feed.setExposure(0);value.text="0.0 EV"})
+            }
+        }
+        addGap(form,16);section(form,"Pomůcky v náhledu")
+        listOf("Kompoziční mřížka" to hud.grid,"Popisky zaměřovačů" to hud.labels).forEachIndexed {index,(label,checked)->
+            form.addView(CheckBox(this).apply {text=label;setTextColor(ink);textSize=13f;isChecked=checked;minHeight=dp(48);setOnCheckedChangeListener {_,on->if(index==0)hud.grid=on else hud.labels=on;hud.invalidate()}})
+        }
+        infoRow(form,"OVLÁDÁNÍ","Klepnutí: ostření a měření světla. Dva prsty: přiblížení. Oddálení končí na skutečném minimu dostupného objektivu.")
+        AlertDialog.Builder(this).setTitle("Kamera").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Hotovo",null).show()
+    }
+    private fun changeMotion(value: Boolean) {
+        if(moving==value)return
+        epoch.incrementAndGet();feed.stop();ar?.stop();moving=value;hud.targets=emptyList();hud.bitmap=null;invalidateCalibration();renderTool();startCamera()
+        diagnostics.clear();lastScheduled=0
+    }
+    private fun startCamera() {
+        if(!active || tool==Tool.VEHICLE)return
+        if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {if(!permissionRequested){permissionRequested=true;permissions.launch(Manifest.permission.CAMERA)};return}
+        if(tool==Tool.SPEED && moving)getAr().start() else {feed.barcodeMode=tool==Tool.SCAN;feed.start()}
+    }
+    private fun changeZoom(fraction: Float) {invalidateCalibration();epoch.incrementAndGet();feed.zoom(fraction);setStatus(if(tool==Tool.SPEED)"Změna přiblížení · kalibraci vozovky proveď znovu"else "Přiblížení zadní kamery upraveno")}
+    private fun accept(frame: CameraFrame) {
+        if(!active || tool==Tool.VEHICLE){frame.close();return}
+        hud.mapping=frame.mapping;hud.viewport=frame.viewport;hud.postInvalidateOnAnimation()
+        if(tool==Tool.SPEED){metricReady=if(moving)frame.projector!=null else calibration!=null;if(hud.mapping==null)updateMeasurementHint()}
+        val bitmap=frame.bitmap;val time=frame.time;val projector=frame.projector
+        val now=SystemClock.elapsedRealtime()
+        if(paused || calibrating || now-lastScheduled<80 || !inferenceBusy.compareAndSet(false,true)){frame.close();return}
+        lastScheduled=now;val version=epoch.get();val currentTool=tool;val isMoving=moving
+        val groundMapping=if(isMoving)projector else calibration?.let { c -> { p: V2 -> c.project(p) } }
+        inference.execute {
+            try {
+                if(currentTool==Tool.SCAN) {
+                    val codes=vision.codes(bitmap)
+                    runOnUiThread { if(version==epoch.get() && active)applyCodes(codes) }
+                } else {
+                    val detections=vision.vehicles(bitmap)
+                    if(version!=epoch.get())return@execute
+                    val vehicles=detections.map { it.copy(ground=groundMapping?.invoke(it.box.foot)) }
+                    val tracked=tracker.update(vehicles,time,scaleReady=groundMapping!=null)
+                    diagnostics.result(detections.size,SystemClock.elapsedRealtime()-now)
+                    runOnUiThread { if(version==epoch.get() && active)applyVehicles(tracked,time) }
+                }
+            } catch(e: Exception) {visionFailure(e,version,currentTool)}
+            catch(e: LinkageError) {visionFailure(e,version,currentTool)}
+            finally {frame.close();inferenceBusy.set(false)}
+        }
+    }
+    private fun visionFailure(error: Throwable,version: Int,currentTool: Tool) {
+        if(version!=epoch.get())return
+        diagnostics.failure("${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+        Log.e("FieldVision","Analýza selhala",error)
+        runOnUiThread {
+            if(version!=epoch.get() || !active)return@runOnUiThread
+            hud.targets=emptyList()
+            if(currentTool==Tool.SPEED){clearSpeedReadout();updateMeasurementHint("Chyba detektoru","Otevři Diagnostiku měření pro konkrétní příčinu.")}
+            else setStatus("Čtení štítků selhalo. Zkus lepší světlo nebo aplikaci obnovit.")
+        }
+    }
+    private fun key(raw: String,format: String)="$format\u0000$raw"
+    private fun applyCodes(codes: List<CodeHit>) {
+        var changed=false
+        val newRecords=mutableListOf<SavedScan>()
+        hud.targets=codes.mapIndexed {index,code->
+            val raw=code.value?.takeIf { it.isNotBlank() && it.length<=4096 }
+            if(raw!=null && key(raw,code.format) !in scans && scans.size<5000) {
+                val scan=SavedScan(raw,code.format,Instant.now().toString());scans[key(raw,code.format)]=scan;newRecords.add(scan);changed=true
+            }
+            HudTarget(code.box,if(raw==null)"${code.format} · ?"else "${code.format} · ${raw.takeLast(10)}",raw?.replace('\u001d','|')?.take(36) ?: "Přibliž štítek nebo uprav světlo",key="label:$index:$raw")
+        }
+        hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate()
+        metric.text="${scans.size}";subtitle.text="unikátních kódů · ${codes.count { it.value!=null }} v záběru"
+        if(changed) { persistence.execute {try {store.saveScans(newRecords)} catch(_:Exception){setStatus("Skeny jsou v paměti, ale nejdou uložit. Exportuj CSV a zkontroluj volné místo.")}};renderScanRows();hud.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+        setStatus(if(scans.size>=5000)"Evidence je plná (5 000). Exportuj ji a založ novou." else "Celý záběr · ${codes.size} označených štítků · offline čtení")
+    }
+    private fun renderScanRows() {
+        rows.removeAllViews()
+        if(scans.isEmpty())rows.addView(text("Zamiř na několik štítků.\nVýsledky se uloží do telefonu.",12f,muted))
+        scans.values.toList().takeLast(10).reversed().forEach { scan ->
+            val row=stack().apply {setPadding(dp(12),dp(12),dp(12),dp(12));background=Studio.ripple(this@MainActivity,Studio.raised);isClickable=true;isFocusable=true;setOnClickListener {showLabel(scan)}}
+            row.addView(text(scan.format,9f,purple,true));addGap(row,5);row.addView(mono(scan.raw.replace('\u001d','|').take(50),12f))
+            rows.addView(row,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(7)})
+        }
+    }
+    private fun applyVehicles(vehicles: List<TrackedVehicle>,time: Double) {
+        hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"#${t.id}  ${t.speedKmh?.let { "%.1f km/h".format(Locale.ROOT,it) } ?: t.state.short}","${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}") }
+        hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate();metric.text="${vehicles.size}"
+        subtitle.text="${vehicles.count { it.speedKmh!=null }} s odhadem rychlosti"
+        rows.removeAllViews()
+        if(vehicles.isEmpty())rows.addView(text("Zatím bez detekce. Zkus osobu nebo auto blíž, celé v záběru a za dobrého světla.",12f,muted))
+        vehicles.take(8).forEach { t ->
+            val row=stack().apply {setPadding(0,dp(8),0,dp(8))}
+            row.addView(mono("#${t.id}  ${t.speedKmh?.let { "%.1f km/h".format(Locale.ROOT,it) } ?: t.state.short}",14f))
+            row.addView(text("${MotionClasses.name(t.vehicle.label)} · ${t.samples} vzorků · %.1f s".format(Locale.ROOT,t.spanSeconds),10f,muted))
+            if(t.speedKmh==null)row.addView(text(t.state.explanation,10f,muted).apply {setPadding(0,dp(4),0,0)})
+            rows.addView(row)
+            if(t.speedKmh!=null && time-(lastSpeedSaved[t.id] ?: Double.NEGATIVE_INFINITY)>=1 && speedRows.size<5000) {
+                lastSpeedSaved[t.id]=time
+                speedRows.add(arrayOf(Instant.now().toString(),t.id.toString(),t.vehicle.label,"%.2f".format(Locale.ROOT,t.speedKmh),if(moving)"pohyb_experimentalni" else "pevna_kamera",t.samples.toString()))
+            }
+        }
+        when {
+            hud.mapping==null || !metricReady -> updateMeasurementHint()
+            vehicles.isEmpty()->updateMeasurementHint("Model běží · bez detekce","Zamiř na osobu, kolo nebo vozidlo s viditelným spodním okrajem.")
+            vehicles.any {it.state==SpeedState.MEASURED}->updateMeasurementHint("Měření aktivní · orientační km/h","Kalibrovaná stopa · ${vehicles.count {it.speedKmh!=null}} z ${vehicles.size} objektů s rychlostí")
+            vehicles.all {it.state==SpeedState.OUTSIDE_AREA}->updateMeasurementHint("Objekty mimo měřenou plochu",SpeedState.OUTSIDE_AREA.explanation)
+            vehicles.any {it.state==SpeedState.UNSTABLE}->updateMeasurementHint("Nestabilní stopa",SpeedState.UNSTABLE.explanation)
+            vehicles.any {it.state==SpeedState.AMBIGUOUS}->updateMeasurementHint("Překrývající se objekty",SpeedState.AMBIGUOUS.explanation)
+            else->updateMeasurementHint("Sbírám vzorky · ${vehicles.maxOf {it.samples}}/5","Stejný objekt musí zůstat v měřené ploše a mít souvislou stopu alespoň 0,4 s.")
+        }
+    }
+    private fun updateMeasurementHint(title: String?=null,detail: String?=null) {
+        if(tool!=Tool.SPEED)return
+        val headline=title ?: when {
+            paused->"Analýza pozastavena"
+            calibrating->"Kalibrace · bod ${draftPoints.size+1}/4"
+            moving && !metricReady->"Vyber rovinu země · AR"
+            !moving && calibration==null->"Chybí kalibrace plochy"
+            hud.mapping==null->"Čekám na zarovnání kamery"
+            else->"Kalibrace připravena · čekám na objekt"
+        }
+        val explanation=detail ?: when {
+            paused->"Pokračuj tlačítkem přehrávání."
+            calibrating->"Klepni na další roh známého obdélníku po obvodu."
+            moving && !metricReady->"Pro km/h je potřeba metricky ukotvená rovina. Sleduj stav AR pod obrazem."
+            !moving && calibration==null->"Detekce funguje i bez kalibrace; pro km/h nastav skutečné rozměry plochy."
+            hud.mapping==null->"Detekce pokračuje. Rámečky a kalibrace čekají na převod souřadnic; viz diagnostika."
+            else->"Rychlost se počítá z alespoň 5 poloh uvnitř plochy."
+        }
+        measurementHint?.text="$headline\n$explanation"
+        hud.measurementNote=headline;hud.postInvalidate();setStatus(explanation)
+    }
+    private fun diagnosticsDialog() {
+        val report="Field ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\nAndroid ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT}\nRežim: ${if(moving)"pohyb / AR"else "pevná kamera"}\nKamera: ${if(latestCamera.running && !moving)"běží"else if(moving)"viz stav AR pod obrazem"else "čeká / není otevřená"}\nNáhled: ${latestCamera.preview}\nAnalýza: ${latestCamera.analysis}\nZarovnání nyní: ${if(hud.mapping!=null)"ano"else "ne"}\nMetrická plocha: ${if(if(moving)metricReady else calibration!=null)"nastavena"else "chybí"}\n\n${diagnostics.snapshot().text()}\n\nPodporované objekty: osoba, jízdní kolo, auto, motocykl, autobus, nákladní auto. Když přibývají analýzy bez detekcí, zkus větší a lépe osvětlený objekt. Při chybě opiš její text."
+        val view=text(report,13f).apply {setPadding(dp(22),dp(12),dp(22),dp(18));setTextIsSelectable(true)}
+        AlertDialog.Builder(this).setTitle("Diagnostika měření").setView(ScrollView(this).apply {addView(view)}).setPositiveButton("Zavřít",null).show()
+    }
+    private fun clearSpeedReadout() {if(tool==Tool.SPEED && ::rows.isInitialized){rows.removeAllViews();metric.text="—";subtitle.text="čekám na nové platné měření"}}
+    private fun invalidateCalibration() {calibration=null;metricReady=false;calibrating=false;draftPoints.clear();tracker.reset();lastSpeedSaved.clear();clearSpeedReadout();if(::hud.isInitialized){hud.corners=emptyList();hud.targets=emptyList();hud.pointMode=tool==Tool.SPEED && moving;updateMeasurementHint();hud.postInvalidate()}}
+    private fun calibrationDialog() {
+        if(hud.mapping==null){AlertDialog.Builder(this).setTitle("Kalibrace zatím není dostupná").setMessage("Čekám na obraz a jeho zarovnání. Povol kameru; pokud už náhled běží, otevři Diagnostiku měření.").setPositiveButton("Diagnostika"){_,_->diagnosticsDialog()}.setNegativeButton("Zavřít",null).show();return}
+        val form=stack().apply {setPadding(dp(22),dp(8),dp(22),0)}
+        form.addView(text("Telefon pevně upevni. Na rovné zemi vyber viditelný obdélník se změřenými rozměry. Předvyplněné hodnoty nahraď skutečnými. Body: levý bližší, pravý bližší, pravý vzdálenější, levý vzdálenější. Nohy či kola objektu musí projít uvnitř. Po zadání telefonem nehýbej.",13f,muted))
+        val width=input("Šířka v metrech",calibrationWidth.toString(),true);val length=input("Délka v metrech",calibrationLength.toString(),true)
+        form.addView(width);form.addView(length)
+        val dialog=AlertDialog.Builder(this).setTitle("Kalibrace vozovky").setView(form).setNegativeButton("Zrušit",null).setPositiveButton("Vybrat 4 body",null).create()
+        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if(hud.mapping==null){width.error="Nejdřív obnov obraz a zarovnání kamery.";return@setOnClickListener}
+            val w=width.text.toString().replace(',','.').toDoubleOrNull();val l=length.text.toString().replace(',','.').toDoubleOrNull()
+            if(w==null || l==null || !w.isFinite() || !l.isFinite() || w !in .5..100.0 || l !in 1.0..200.0) {width.error="Šířka 0,5–100 m; délka 1–200 m";return@setOnClickListener}
+            invalidateCalibration();epoch.incrementAndGet();calibrationWidth=w;calibrationLength=l;calibrating=true;hud.pointMode=true;updateMeasurementHint("Kalibrace · bod 1/4","Vyber bližší levý roh, potom pokračuj po obvodu obdélníku.");dialog.dismiss()
+        } };dialog.show()
+    }
+    private fun finishCalibration() {
+        try {calibration=RoadCalibration(draftPoints.toList(),calibrationWidth,calibrationLength);metricReady=true;calibrating=false;hud.pointMode=false;tracker.reset();updateMeasurementHint("Kalibrace uložena · telefon upevni","Sleduj objekt uvnitř označené plochy alespoň 5 snímků. Změna zoomu nebo polohy kalibraci zruší.")}
+        catch(e: IllegalArgumentException){invalidateCalibration();setStatus(e.message ?: "Neplatná kalibrace. Zkus ji znovu.")}
+    }
+    override fun onSensorChanged(event: SensorEvent) {
+        if(tool!=Tool.SPEED || moving || calibration==null)return
+        val magnitude=sqrt(event.values.take(3).sumOf { it.toDouble()*it })
+        if((event.sensor.type==Sensor.TYPE_GYROSCOPE && magnitude>.12) || (event.sensor.type==Sensor.TYPE_LINEAR_ACCELERATION && magnitude>1.2)) {
+            epoch.incrementAndGet();invalidateCalibration();setStatus("Telefon se pohnul. Proveď novou kalibraci vozovky.")
+        }
+    }
+    override fun onAccuracyChanged(sensor: Sensor?,accuracy: Int)=Unit
+    private fun setStatus(message: String) { runOnUiThread { if(::status.isInitialized && status.text.toString()!=message)status.text=message } }
+    private fun input(hint: String,value: String="",decimal: Boolean=false)=EditText(this).apply {
+        this.hint=hint;setText(value);textSize=14f;setTextColor(ink);setHintTextColor(muted);setSingleLine()
+        inputType=if(decimal)InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT
+        minHeight=dp(48)
+    }
+    private fun formDialog(title: String,form: LinearLayout,positive: String="Uložit",save: ()->Boolean) {
+        val scroll=ScrollView(this).apply {addView(form)}
+        val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setNegativeButton("Zavřít",null).setPositiveButton(positive,null).create()
+        dialog.setOnShowListener {dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {if(save())dialog.dismiss()}};dialog.show()
+    }
+    private fun confirmClearScans() { AlertDialog.Builder(this).setTitle("Vyprázdnit evidenci skenů?").setMessage("Nejdřív můžeš uložit CSV. Katalog zboží a tiskáren zůstane zachovaný.")
+        .setNegativeButton("Zrušit",null).setPositiveButton("Vyprázdnit") {_,_->paused=true;epoch.incrementAndGet();persistence.execute {store.clearScans()};scans.clear();hud.targets=emptyList();renderTool()}.show() }
+    private fun exportCsv() {
+        pendingCsv=if(tool==Tool.SCAN)buildString {
+            appendLine(Labels.csv("format","hodnota","prvni_sken_utc"));scans.values.forEach {appendLine(Labels.csv(it.format,it.raw,it.firstSeen))}
+        } else buildString {appendLine(Labels.csv("cas_utc","stopa_id","trida","odhad_kmh","rezim","pocet_vzorku"));speedRows.forEach {appendLine(Labels.csv(*it))}}
+        export.launch("RabbitHollow-${if(tool==Tool.SCAN)"skeny" else "rychlost"}-${System.currentTimeMillis()}.csv")
+    }
+    private fun infoRow(parent: LinearLayout,label: String,value: String?) {
+        val content=value?.takeIf {it.isNotBlank() && it!="null"}
+        parent.addView(text(label,9f,muted,true).apply {letterSpacing=.07f;setPadding(0,dp(14),0,dp(6))})
+        parent.addView(text(content ?: "Nezjištěno",14f,if(content==null)muted else ink).apply {setTextIsSelectable(true);setLineSpacing(dp(4).toFloat(),1f);setPadding(0,0,0,dp(13))})
+        parent.addView(View(this).apply {setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
+    }
+    private fun detailForm()=stack().apply {setPadding(dp(22),0,dp(22),dp(18))}
+    private fun showLabel(scan: SavedScan) {
+        val parsed=Labels.parse(scan.raw)
+        val gtin=Labels.gtinFromScan(scan.raw,scan.format)
+        val form=detailForm();infoRow(form,"PŘEČTENÝ KÓD / ${scan.format}",scan.raw.replace('\u001d','|'))
+        parsed.fields.forEach {infoRow(form,"AI ${it.ai} · ${it.title}",it.value)}
+        parsed.issues.forEach {infoRow(form,"UPOZORNĚNÍ NA OBSAH",it)}
+        if(!parsed.gs1 && scan.format=="CODE 128")form.addView(button("Rozebrat jako GS1") { showLabel(scan.copy(raw="]C1${scan.raw}")) })
+        val printer=runCatching { JSONObject(scan.raw).takeIf { it.optString("schema")=="rabbithollow.label.v1" }?.optString("printerId") }.getOrNull()
+        if(!printer.isNullOrBlank()) {
+            val data=store.get("printer",printer)
+            infoRow(form,"ID TISKÁRNY Z ETIKETY",printer)
+            infoRow(form,"VÝROBCE / MODEL",data?.let { "${it.optString("maker")} / ${it.optString("model")}" })
+            infoRow(form,"ROK VÝROBY TISKÁRNY",data?.optString("year"));infoRow(form,"ZDROJ EVIDENCE TISKÁRNY",data?.optString("source"))
+        } else infoRow(form,"TISKÁRNA ETIKETY","Nelze určit: kód neobsahuje odkaz do evidence tiskáren.")
+        val productCode=gtin ?: runCatching { JSONObject(scan.raw).takeIf {it.optString("schema")=="rabbithollow.label.v1"}?.optString("productCode") }.getOrNull()?.takeIf {it.isNotBlank()}
+        val catalogKey=productCode ?: scan.raw
+        addGap(form,12)
+        form.addView(button("Karta zboží",true) {productCard(catalogKey)})
+        if(Labels.normalizeVin(scan.raw)!=null) {addGap(form,8);form.addView(button("Prověřit VIN") {switchTool(Tool.VEHICLE);vehicleIdentifier?.setText(scan.raw)})}
+        AlertDialog.Builder(this).setTitle("Detail etikety").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Zavřít",null).show()
+    }
+    private fun productCard(code: String) {
+        val form=detailForm();val local=store.get("catalog",code);val public=store.get("product",code);val prices=store.get("prices",code)
+        infoRow(form,"KÓD ZBOŽÍ",code)
+        listOf("name" to "NÁZEV","brand" to "ZNAČKA","manufacturer" to "VÝROBCE","supplier" to "DODAVATEL","distribution" to "DISTRIBUCE").forEach { (key,title)->
+            infoRow(form,title,local?.optString(key)?.takeIf { it.isNotBlank() } ?: public?.optString(key))
+        }
+        infoRow(form,"MÍSTO VÝROBY UVEDENÉ V KATALOGU",public?.optString("manufacturing_places"))
+        infoRow(form,"ZDROJ FIREMNÍCH ÚDAJŮ",local?.optString("source"));infoRow(form,"ZDROJ VEŘEJNÝCH ÚDAJŮ",public?.optString("source"))
+        infoRow(form,"VEŘEJNÁ DATA NAČTENA",public?.optString("cached_at"))
+        val p=prices?.optJSONArray("observations")
+        if(p==null || p.length()==0)infoRow(form,"CENOVÁ POZOROVÁNÍ","Žádná uložená cena. Cenu neodhadujeme.") else {
+            infoRow(form,"CENY / OPEN PRICES","Jednotlivá hlášení, nikoli úplná tržní cena.")
+            for(i in 0 until p.length()) {
+                val item=p.getJSONObject(i)
+                infoRow(form,"${item.optString("date")} · ${item.optString("location")}","${item.opt("price")} ${item.optString("currency")} / ${item.optString("per")}\n${item.optString("source")}")
+            }
+            infoRow(form,"CENY NAČTENY",prices.optString("cached_at"))
+        }
+        addGap(form,14);form.addView(button("Upravit místní katalog") {catalogForm(code)})
+        addGap(form,8)
+        val note=text("Veřejné katalogy pokrývají hlavně potraviny. Chybějící údaje zůstanou prázdné.",11f,muted)
+        val online=button("Dohledat online",true) {
+            if(lookupBusy){note.text="Jiný dotaz právě běží.";return@button}
+            if(code.length !in setOf(8,12,13,14) || !Labels.validCheckDigit(code)){note.text="Pro online katalog je potřeba platný GTIN/EAN; SSCC palety není kód zboží.";return@button}
+            lookupBusy=true;note.text="Načítám Open Food Facts a cenová pozorování…"
+            network.execute {
+                val messages=mutableListOf<String>()
+                try {val data=RemoteData.product(code);if(data==null)messages.add("Výrobek nebyl v katalogu nalezen.") else {store.put("product",code,data);messages.add("Veřejná karta zboží uložena.")}}
+                catch(_:Exception){messages.add("Katalog nelze načíst. Uložená data zůstala zachována.")}
+                try {val data=RemoteData.prices(code);store.put("prices",code,data);messages.add("Cenová hlášení: ${data.getJSONArray("observations").length()}.")}
+                catch(_:Exception){messages.add("Cenový zdroj není dostupný. Uložené ceny zůstaly zachovány.")}
+                runOnUiThread {lookupBusy=false;note.text=messages.joinToString("\n")+"\nPro nové údaje kartu znovu otevři."}
+            }
+        }
+        form.addView(online);addGap(form,8);form.addView(note)
+        infoRow(form,"DATA A LICENCE","Open Food Facts / Open Prices · ODbL · komunitní data")
+        AlertDialog.Builder(this).setTitle("Karta zboží").setView(ScrollView(this).apply {addView(form)}).setPositiveButton("Zavřít",null).show()
+    }
+    private fun catalogForm(code: String) {
+        val form=detailForm();val current=store.get("catalog",code)
+        val inputs=listOf("name" to "Název zboží","brand" to "Značka","manufacturer" to "Výrobce","supplier" to "Dodavatel","distribution" to "Distribuce / skladová cesta","source" to "Zdroj údajů (např. WMS)").associate { (key,title)->key to input(title,current?.optString(key).orEmpty()).also {form.addView(it)} }
+        formDialog("Místní katalog",form) {
+            if(inputs.getValue("name").text.isBlank() || inputs.getValue("source").text.isBlank()){inputs.getValue("source").error="Vyplň název a zdroj údajů.";false}
+            else {val body=JSONObject();inputs.forEach { (k,v)->body.put(k,v.text.toString().trim().take(500)) };store.put("catalog",code,body);setStatus("Karta zboží uložena do telefonu.");true}
+        }
+    }
+    private fun printerForm() {
+        val form=detailForm()
+        form.addView(text("Kód musí obsahovat vlastní JSON: schema=rabbithollow.label.v1 a printerId. Rok výroby se nezaměňuje s datem tisku nebo výroby zboží. Uložením aktualizuješ záznam stejného ID.",12f,muted))
+        val id=input("ID tiskárny");val maker=input("Výrobce");val model=input("Označení modelu");val year=input("Rok výroby");val source=input("Zdroj (štítek tiskárny, evidence…)")
+        listOf(id,maker,model,year,source).forEach {form.addView(it)}
+        formDialog("Evidence tiskárny",form) {
+            val y=year.text.toString().toIntOrNull()
+            if(id.text.isBlank() || maker.text.isBlank() || model.text.isBlank() || y==null || y !in 1970..java.time.Year.now().value || source.text.isBlank()) {source.error="Vyplň ID, výrobce, model, platný rok a zdroj.";false}
+            else {store.put("printer",id.text.toString().trim(),JSONObject().put("maker",maker.text.toString()).put("model",model.text.toString()).put("year",y).put("source",source.text.toString()));true}
+        }
+    }
+    private fun renderVehiclePanel() {
+        val preferences=getSharedPreferences("connections",MODE_PRIVATE)
+        val endpoint=preferences.getString("vehicle_endpoint","").orEmpty()
+        infoRow(inspector,"PŘIPOJENÍ",if(endpoint.isBlank())"Konektor není připojen" else endpoint)
+        vehicleIdentifier=input("VIN / SPZ").also {inspector.addView(it)}
+        val reason=input("Účel / číslo případu");inspector.addView(reason);addGap(inspector,10)
+        val note=text("Uložené výsledky jsou dostupné offline. Nový dotaz vyžaduje připojený zdroj.",11f,muted)
+        inspector.addView(button("Prověřit vozidlo",true) {
+            val identifier=vehicleIdentifier!!.text.toString().trim().uppercase(Locale.ROOT)
+            val cacheKey="$endpoint\n$identifier"
+            val cached=store.get("vehicle",cacheKey)
+            if(endpoint.isBlank() || token.isBlank()) {vehicleResult?.text=if(cached!=null)vehicleText(cached) else "Žádný uložený záznam. Připoj schválené API v nastavení konektoru.";return@button}
+            if(lookupBusy){note.text="Jiný dotaz právě běží.";return@button}
+            val purpose=reason.text.toString();val currentToken=token;val version=epoch.get()
+            lookupBusy=true;note.text="Načítám údaje vozidla…"
+            network.execute {
+                try {val result=RemoteData.vehicle(endpoint,currentToken,identifier,purpose).put("queried_identifier",identifier);store.put("vehicle",cacheKey,result)
+                    runOnUiThread {if(version==epoch.get() && vehicleIdentifier?.text.toString().trim().uppercase(Locale.ROOT)==identifier){vehicleResult?.text=vehicleText(store.get("vehicle",cacheKey)!!);note.text="Dotaz dokončen."}}}
+                catch(e:Exception){runOnUiThread {if(version==epoch.get() && vehicleIdentifier?.text.toString().trim().uppercase(Locale.ROOT)==identifier){vehicleResult?.text=cached?.let {vehicleText(it)} ?: "Žádná uložená data.";note.text=(if(e is IllegalArgumentException || e is DataUnavailable)e.message else "Zdroj není dostupný. Ověř připojení.")+"\nZobrazená uložená data nebyla aktualizována."}}}
+                finally {runOnUiThread {lookupBusy=false}}
+            }
+        });addGap(inspector,8)
+        inspector.addView(button("Nastavit konektor") {connectionForm()});addGap(inspector,8)
+        inspector.addView(button("Smazat uložené výpisy") {AlertDialog.Builder(this).setTitle("Smazat uložená vozidla?").setNegativeButton("Zrušit",null).setPositiveButton("Smazat") {_,_->store.clearVehicleCache();vehicleResult?.text="Uložené výpisy smazány."}.show()})
+        addGap(inspector,10);inspector.addView(note)
+        vehicleMain.removeAllViews()
+        section(vehicleMain,"Záznam vozidla")
+        vehicleMain.addView(text("Přehled podle dostupných dat",24f,ink,true));addGap(vehicleMain,10)
+        vehicleResult=text("Zadej VIN nebo SPZ vpravo.\n\nTechnické údaje  ·  STK  ·  nájezd  ·  historie\n\nKonektor čeká na připojení datového zdroje. Uložené výpisy lze číst i bez internetu.",14f,muted).also {it.setTextIsSelectable(true);vehicleMain.addView(it)}
+        status.text="Vozidlo: údaje z připojeného systému / uložené výpisy"
+        hud.bitmap=null
+        controls.addView(button("O konektoru") {AlertDialog.Builder(this).setTitle("Vozidla").setMessage("Konektor přijímá VIN nebo SPZ. Výpis může obsahovat technické údaje, STK, nájezd, události a vlastnictví podle dostupnosti zdroje. Přístup k Cebia ani státním registrům není součástí APK.").setPositiveButton("Rozumím",null).show()})
+    }
+    private fun vehicleText(data: JSONObject): String = buildString {
+        appendLine("Vozidlo: ${data.optString("queried_identifier")}")
+        appendLine("Zdroj: ${data.optString("source")}");appendLine("Načteno: ${data.optString("cached_at")}");appendLine("Stav údajů: ${data.optString("as_of","neuveden")}")
+        if(data.optString("status")=="not_found") {append("V připojeném zdroji nenalezeno.");return@buildString}
+        val v=data.optJSONObject("vehicle") ?: return@buildString
+        val names=mapOf("make" to "Značka","model" to "Model","year" to "Rok výroby","fuel" to "Palivo","odometer_km" to "Nájezd (km)","inspection_valid_to" to "Platnost STK","accidents" to "Záznamy poškození","stolen" to "Pátrání","owner_type" to "Typ vlastníka","owner" to "Vlastník (dle zdroje)")
+        names.forEach { (key,title)->appendLine("\n$title\n${v.opt(key)?.takeIf { it!=JSONObject.NULL } ?: "Nezjištěno"}") }
+    }
+    private fun connectionForm() {
+        val preferences=getSharedPreferences("connections",MODE_PRIVATE);val form=detailForm()
+        val endpoint=input("HTTPS endpoint vozidlového API",preferences.getString("vehicle_endpoint","").orEmpty())
+        val secret=input("Dočasný Bearer token",token).apply {inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
+        form.addView(text("Endpoint zůstane uložený. Token je pouze v paměti této aplikace. Použij přístup určený pro mobilní klient, nikoli hlavní servisní klíč.",12f,muted));form.addView(endpoint);form.addView(secret)
+        formDialog("Připojení zdroje",form) {
+            val url=endpoint.text.toString().trim()
+            val valid=runCatching {val u=java.net.URI(url);u.scheme=="https" && !u.host.isNullOrEmpty() && u.userInfo==null && u.fragment==null}.getOrDefault(false)
+            if(!valid){endpoint.error="Použij platnou HTTPS adresu bez hesla v URL.";false}
+            else {preferences.edit().putString("vehicle_endpoint",url).apply();token=secret.text.toString();renderTool();true}
+        }
+    }
+}

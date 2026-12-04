@@ -1,0 +1,150 @@
+package cz.rabbithollow.field
+
+import android.content.Context
+import android.graphics.*
+import android.os.SystemClock
+import android.view.*
+import cz.rabbithollow.field.core.*
+import kotlin.math.*
+
+data class HudTarget(val box: Box,val title: String,val subtitle: String,val key: String=title)
+
+class HudView(context: Context): View(context) {
+    var bitmap: Bitmap?=null
+    var arMode=false
+    var mapping: FrameMapping?=null
+        set(value){field=value;invalidate()}
+    var viewport: Box?=null
+    private var previous=emptyMap<String,Box>()
+    private var changedAt=0L
+    var targets: List<HudTarget> = emptyList()
+        set(value) {
+            previous=field.associate {it.key to it.box};field=value;changedAt=SystemClock.elapsedRealtime()
+            targetTime=changedAt;invalidate();postInvalidateDelayed(520)
+        }
+    var targetTime=0L
+    var corners: List<V2> = emptyList()
+    var onPoint: ((V2)->Unit)?=null
+    var onFocus: ((Float,Float)->Unit)?=null
+    var onPinch: ((Float)->Unit)?=null
+    var pointMode=false
+    var grid=false
+    var labels=true
+    var paused=false
+    var measurementNote=""
+    var hint="ZAMIŘ NA ŠTÍTKY"
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path=Path()
+    private val rect=RectF()
+    private val pill=RectF()
+    private val density=resources.displayMetrics.density
+    private val mono=Typeface.create("monospace",Typeface.NORMAL)
+    private val medium=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+    private val usedLabels=Array(32){RectF()}
+    private var focusX=0f;private var focusY=0f;private var focusTime=0L;private var focusState=0
+    private var pinched=false
+    private val pinch=ScaleGestureDetector(context,object: ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {pinched=true;onPinch?.invoke(detector.scaleFactor);return true}
+    })
+    fun focusAt(x: Float,y: Float) {focusX=x;focusY=y;focusTime=SystemClock.elapsedRealtime();focusState=0;invalidate()}
+    fun focusResult(success: Boolean) {focusState=if(success)1 else -1;invalidate()}
+    private fun currentMapping(): FrameMapping = mapping ?: bitmap?.let {FrameMapping.fit(it.width,it.height,width.coerceAtLeast(1),height.coerceAtLeast(1))} ?: FrameMapping.IDENTITY
+    private fun xy(p: V2,m: FrameMapping): V2 = m.toView(p).let {V2(it.x*width,it.y*height)}
+    private fun bracket(canvas: Canvas,r: RectF,color: Int,stroke: Float,arm: Float) {
+        pen.style=Paint.Style.STROKE;pen.color=color;pen.strokeWidth=stroke
+        canvas.drawLine(r.left,r.top,r.left+arm,r.top,pen);canvas.drawLine(r.left,r.top,r.left,r.top+arm,pen)
+        canvas.drawLine(r.right,r.top,r.right-arm,r.top,pen);canvas.drawLine(r.right,r.top,r.right,r.top+arm,pen)
+        canvas.drawLine(r.left,r.bottom,r.left+arm,r.bottom,pen);canvas.drawLine(r.left,r.bottom,r.left,r.bottom-arm,pen)
+        canvas.drawLine(r.right,r.bottom,r.right-arm,r.bottom,pen);canvas.drawLine(r.right,r.bottom,r.right,r.bottom-arm,pen)
+    }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if(width==0 || height==0)return
+        val now=SystemClock.elapsedRealtime()
+        val m=currentMapping()
+        val bounds=viewport ?: m.box(Box(0.0,0.0,1.0,1.0))
+        val frame=RectF((bounds.left*width).toFloat().coerceAtLeast(0f),(bounds.top*height).toFloat().coerceAtLeast(0f),(bounds.right*width).toFloat().coerceAtMost(width.toFloat()),(bounds.bottom*height).toFloat().coerceAtMost(height.toFloat()))
+        bitmap?.let {pen.style=Paint.Style.FILL;pen.isFilterBitmap=true;canvas.drawBitmap(it,null,frame,pen)}
+        if(grid) {
+            pen.color=0x38FFFFFF;pen.strokeWidth=density*.7f
+            for(i in 1..2){val x=frame.left+frame.width()*i/3;val y=frame.top+frame.height()*i/3;canvas.drawLine(x,frame.top,x,frame.bottom,pen);canvas.drawLine(frame.left,y,frame.right,y,pen)}
+        }
+        rect.set(frame);rect.inset(12*density,12*density);bracket(canvas,rect,0x70DCE1EC,density,12*density)
+        if(corners.isNotEmpty() && mapping!=null) {
+            path.reset()
+            corners.forEachIndexed {i,p->val q=xy(p,m);if(i==0)path.moveTo(q.x.toFloat(),q.y.toFloat())else path.lineTo(q.x.toFloat(),q.y.toFloat())}
+            if(corners.size==4)path.close()
+            pen.style=Paint.Style.FILL;pen.color=0x22BB9DF9;canvas.drawPath(path,pen)
+            pen.style=Paint.Style.STROKE;pen.color=Studio.violet;pen.strokeWidth=1.5f*density;canvas.drawPath(path,pen)
+            pen.style=Paint.Style.FILL;pen.textSize=11*density;pen.typeface=mono
+            corners.forEachIndexed {i,p->val q=xy(p,m);canvas.drawCircle(q.x.toFloat(),q.y.toFloat(),4*density,pen);canvas.drawText("${i+1}",q.x.toFloat()+8*density,q.y.toFloat()-8*density,pen)}
+        }
+        var used=0
+        if(!paused && mapping!=null && now-targetTime<=500)targets.take(30).forEach {target->
+            val old=previous[target.key]
+            val t=((now-changedAt)/90f).coerceIn(0f,1f).toDouble()
+            val b=if(old!=null && (old.center-target.box.center).length()<.12)Box(old.left+(target.box.left-old.left)*t,old.top+(target.box.top-old.top)*t,old.right+(target.box.right-old.right)*t,old.bottom+(target.box.bottom-old.bottom)*t)else target.box
+            val mapped=m.box(b)
+            rect.set((mapped.left*width).toFloat(),(mapped.top*height).toFloat(),(mapped.right*width).toFloat(),(mapped.bottom*height).toFloat())
+            if(rect.width()<2 || rect.height()<2 || !RectF.intersects(rect,frame))return@forEach
+            val arm=min(18*density,min(rect.width(),rect.height())*.26f)
+            bracket(canvas,rect,0x508F65D0,4*density,arm)
+            bracket(canvas,rect,Studio.violet,1.7f*density,arm)
+            // Krátká hloubková hrana tvoří hranatý zaměřovač bez zakrytí objektu.
+            pen.color=0x80BB9DF9.toInt();pen.strokeWidth=density
+            canvas.drawLine(rect.right,rect.top,rect.right+4*density,rect.top-4*density,pen)
+            canvas.drawLine(rect.right+4*density,rect.top-4*density,rect.right+4*density,rect.top+arm*.7f,pen)
+            if(labels) {
+                val title=target.title.take(32);pen.textSize=11*density;pen.typeface=mono
+                val w=(pen.measureText(title)+18*density).coerceAtMost(width-16*density)
+                val x=rect.left.coerceIn(8*density,(width-w-8*density).coerceAtLeast(8*density))
+                val y=(rect.top-29*density).coerceIn(6*density,(height-28*density).coerceAtLeast(6*density))
+                pill.set(x,y,x+w,y+24*density)
+                if(used<usedLabels.size && (0 until used).none {RectF.intersects(usedLabels[it],pill)}) {
+                    usedLabels[used++].set(pill)
+                    pen.style=Paint.Style.FILL;pen.color=0xEA241C32.toInt();canvas.drawRoundRect(pill,4*density,4*density,pen)
+                    pen.color=Studio.violet;canvas.drawText(title,x+9*density,y+16*density,pen)
+                }
+            }
+        }
+        val focusAge=now-focusTime
+        if(focusTime>0 && focusAge<1250) {
+            val size=(27+5*(1-min(focusAge/180f,1f)))*density
+            rect.set(focusX-size,focusY-size,focusX+size,focusY+size)
+            val color=when(focusState){1->Studio.green;-1->0xFFE2C18A.toInt();else->Color.WHITE}
+            bracket(canvas,rect,color,density,10*density);postInvalidateOnAnimation()
+        }
+        if(now-changedAt<100 && targets.isNotEmpty())postInvalidateOnAnimation()
+        if(paused || targets.isEmpty()) {
+            val label=if(paused)"ANALÝZA POZASTAVENA" else hint
+            pen.typeface=medium;pen.textSize=10*density;pen.color=0xBBD8DEEA.toInt();pen.style=Paint.Style.FILL
+            if(label.isNotBlank())canvas.drawText(label,frame.left+21*density,frame.bottom-22*density,pen)
+        }
+        if(measurementNote.isNotBlank()) {
+            pen.typeface=medium;pen.textSize=12*density;pen.style=Paint.Style.FILL
+            var label=measurementNote.take(62)
+            val available=(width-48*density).coerceAtLeast(0f)
+            if(pen.measureText(label)>available) {
+                while(label.isNotEmpty() && pen.measureText("$label…")>available)label=label.dropLast(1)
+                label+="…"
+            }
+            val w=pen.measureText(label)+24*density
+            pill.set(12*density,12*density,12*density+w,47*density)
+            pen.color=0xE524202F.toInt();canvas.drawRoundRect(pill,6*density,6*density,pen)
+            pen.color=Studio.violet;canvas.drawText(label,24*density,35*density,pen)
+        }
+    }
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN)pinched=false
+        pinch.onTouchEvent(event)
+        if(event.actionMasked==MotionEvent.ACTION_UP && !pinched) {
+            performClick()
+            val viewPoint=V2(event.x/width.toDouble(),event.y/height.toDouble())
+            val visible=viewport?.let {viewPoint.x in it.left..it.right && viewPoint.y in it.top..it.bottom} ?: true
+            val p=if(visible)currentMapping().toImage(viewPoint)else null
+            if(p!=null)if(pointMode){if(mapping!=null)onPoint?.invoke(p)}else onFocus?.invoke(event.x,event.y)
+        }
+        return true
+    }
+    override fun performClick(): Boolean {super.performClick();return true}
+}
