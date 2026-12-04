@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import cz.rabbithollow.field.core.*
 import java.util.concurrent.atomic.AtomicBoolean
 
-class CameraFrame(val bitmap: Bitmap,val time: Double,val mapping: FrameMapping?,val projector: ((V2)->V2?)?=null,val viewport: Box?=null,private val finished: ()->Unit={}) : AutoCloseable {
+class CameraFrame(val bitmap: Bitmap,val time: Double,val mapping: FrameMapping?,val projector: ((V2)->V2?)?=null,val viewport: Box?=null,val planeOutline: List<V2> = emptyList(),private val finished: ()->Unit={}) : AutoCloseable {
     private val released=AtomicBoolean(false)
     override fun close() {if(released.compareAndSet(false,true)){bitmap.recycle();finished()}}
 }

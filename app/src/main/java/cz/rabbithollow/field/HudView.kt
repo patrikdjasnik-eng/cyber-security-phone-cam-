@@ -12,6 +12,7 @@ data class HudTarget(val box: Box,val title: String,val subtitle: String,val key
 class HudView(context: Context): View(context) {
     var bitmap: Bitmap?=null
     var arMode=false
+    var planeOutline: List<V2> = emptyList()
     var mapping: FrameMapping?=null
         set(value){field=value;invalidate()}
     var viewport: Box?=null
@@ -24,6 +25,20 @@ class HudView(context: Context): View(context) {
         }
     var targetTime=0L
     var corners: List<V2> = emptyList()
+    var calibrationGrid: List<Pair<V2,V2>> = emptyList()
+    var selectedCorner=-1
+    var calibrationEditing=false
+        set(value){field=value;if(!value){releaseCalibrationImage();aim=null;draggingCorner=-1};invalidate()}
+    var onCornerMove: ((Int,V2)->Unit)?=null
+    var onCalibrationMiss: (()->Unit)?=null
+    private var calibrationImage: Bitmap?=null
+    var calibrationImageWidth=0;private set
+    var calibrationImageHeight=0;private set
+    private var lastCalibrationImage=0L
+    private var aim: V2?=null
+    private var draggingCorner=-1
+    private var calibrationGesture=false
+    private var calibrationMultitouch=false
     var onPoint: ((V2)->Unit)?=null
     var onFocus: ((Float,Float)->Unit)?=null
     var onPinch: ((Float)->Unit)?=null
@@ -46,6 +61,18 @@ class HudView(context: Context): View(context) {
     private val pinch=ScaleGestureDetector(context,object: ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {pinched=true;onPinch?.invoke(detector.scaleFactor);return true}
     })
+    fun updateCalibrationImage(source: Bitmap) {
+        if(!calibrationEditing)return
+        val now=SystemClock.elapsedRealtime()
+        calibrationImageWidth=source.width;calibrationImageHeight=source.height
+        if(calibrationImage!=null && (aim==null || now-lastCalibrationImage<100))return
+        val owned=source.copy(Bitmap.Config.ARGB_8888,false)
+        // Bitmapu nakreslenou hardwarovým Canvas může ještě držet RenderThread; uvolní ji GC.
+        calibrationImage=owned;lastCalibrationImage=now
+        if(aim!=null)invalidate()
+    }
+    private fun releaseCalibrationImage() {calibrationImage=null;calibrationImageWidth=0;calibrationImageHeight=0;lastCalibrationImage=0}
+    override fun onDetachedFromWindow(){releaseCalibrationImage();super.onDetachedFromWindow()}
     fun focusAt(x: Float,y: Float) {focusX=x;focusY=y;focusTime=SystemClock.elapsedRealtime();focusState=0;invalidate()}
     fun focusResult(success: Boolean) {focusState=if(success)1 else -1;invalidate()}
     private fun currentMapping(): FrameMapping = mapping ?: bitmap?.let {FrameMapping.fit(it.width,it.height,width.coerceAtLeast(1),height.coerceAtLeast(1))} ?: FrameMapping.IDENTITY
@@ -70,14 +97,29 @@ class HudView(context: Context): View(context) {
             for(i in 1..2){val x=frame.left+frame.width()*i/3;val y=frame.top+frame.height()*i/3;canvas.drawLine(x,frame.top,x,frame.bottom,pen);canvas.drawLine(frame.left,y,frame.right,y,pen)}
         }
         rect.set(frame);rect.inset(12*density,12*density);bracket(canvas,rect,0x70DCE1EC,density,12*density)
+        if(arMode && !paused && planeOutline.size>=3 && mapping!=null) {
+            val saved=canvas.save();canvas.clipRect(frame)
+            path.reset();planeOutline.forEachIndexed {i,p->val q=xy(p,m);if(i==0)path.moveTo(q.x.toFloat(),q.y.toFloat())else path.lineTo(q.x.toFloat(),q.y.toFloat())};path.close()
+            pen.style=Paint.Style.FILL;pen.color=0x18BB9DF9;canvas.drawPath(path,pen)
+            pen.style=Paint.Style.STROKE;pen.color=Studio.violet;pen.strokeWidth=1.5f*density;canvas.drawPath(path,pen)
+            canvas.restoreToCount(saved)
+        }
         if(corners.isNotEmpty() && mapping!=null) {
             path.reset()
             corners.forEachIndexed {i,p->val q=xy(p,m);if(i==0)path.moveTo(q.x.toFloat(),q.y.toFloat())else path.lineTo(q.x.toFloat(),q.y.toFloat())}
             if(corners.size==4)path.close()
             pen.style=Paint.Style.FILL;pen.color=0x22BB9DF9;canvas.drawPath(path,pen)
             pen.style=Paint.Style.STROKE;pen.color=Studio.violet;pen.strokeWidth=1.5f*density;canvas.drawPath(path,pen)
-            pen.style=Paint.Style.FILL;pen.textSize=11*density;pen.typeface=mono
-            corners.forEachIndexed {i,p->val q=xy(p,m);canvas.drawCircle(q.x.toFloat(),q.y.toFloat(),4*density,pen);canvas.drawText("${i+1}",q.x.toFloat()+8*density,q.y.toFloat()-8*density,pen)}
+            pen.color=0x70BB9DF9;pen.strokeWidth=density
+            calibrationGrid.forEach {(a,b)->val x=xy(a,m);val y=xy(b,m);canvas.drawLine(x.x.toFloat(),x.y.toFloat(),y.x.toFloat(),y.y.toFloat(),pen)}
+            corners.forEachIndexed {i,p->
+                val q=xy(p,m);val radius=(if(calibrationEditing)13 else 9)*density
+                pen.style=Paint.Style.FILL;pen.color=if(i==selectedCorner && calibrationEditing)Studio.violet else 0xEE241C32.toInt();canvas.drawCircle(q.x.toFloat(),q.y.toFloat(),radius,pen)
+                pen.style=Paint.Style.STROKE;pen.color=Studio.violet;pen.strokeWidth=1.5f*density;canvas.drawCircle(q.x.toFloat(),q.y.toFloat(),radius,pen)
+                pen.style=Paint.Style.FILL;pen.color=if(i==selectedCorner && calibrationEditing)Studio.background else Studio.violet
+                pen.textSize=11*density;pen.typeface=mono
+                val label="${i+1}";canvas.drawText(label,q.x.toFloat()-pen.measureText(label)/2,q.y.toFloat()+4*density,pen)
+            }
         }
         var used=0
         if(!paused && mapping!=null && now-targetTime<=500)targets.take(30).forEach {target->
@@ -133,8 +175,55 @@ class HudView(context: Context): View(context) {
             pen.color=0xE524202F.toInt();canvas.drawRoundRect(pill,6*density,6*density,pen)
             pen.color=Studio.violet;canvas.drawText(label,24*density,35*density,pen)
         }
+        if(calibrationEditing)drawMagnifier(canvas,m)
+    }
+    private fun drawMagnifier(canvas: Canvas,m: FrameMapping) {
+        val point=aim ?: return;val source=calibrationImage ?: return
+        val pointer=xy(point,m);val radius=54*density
+        val cx=if(pointer.x>width*.5 && pointer.y<height*.5)radius+18*density else width-radius-18*density
+        val cy=radius+62*density
+        val sample=22f
+        val src=RectF((point.x*source.width-sample).toFloat(),(point.y*source.height-sample).toFloat(),(point.x*source.width+sample).toFloat(),(point.y*source.height+sample).toFloat())
+        val dst=RectF(cx-radius,cy-radius,cx+radius,cy+radius)
+        val clip=Path().apply {addCircle(cx,cy,radius,Path.Direction.CW)}
+        val saved=canvas.save();canvas.clipPath(clip);canvas.drawColor(Studio.background)
+        val transform=Matrix().apply {setRectToRect(src,dst,Matrix.ScaleToFit.FILL)}
+        pen.style=Paint.Style.FILL;pen.isFilterBitmap=true;canvas.drawBitmap(source,transform,pen);canvas.restoreToCount(saved)
+        pen.style=Paint.Style.STROKE;pen.strokeWidth=2*density;pen.color=Studio.violet;canvas.drawCircle(cx,cy,radius,pen)
+        canvas.drawLine(cx-10*density,cy,cx+10*density,cy,pen);canvas.drawLine(cx,cy-10*density,cx,cy+10*density,pen)
+        pen.style=Paint.Style.FILL;pen.textSize=9*density;pen.typeface=medium;canvas.drawText("DETAIL BODU",cx-30*density,cy+radius+16*density,pen)
+        pen.style=Paint.Style.STROKE;pen.strokeWidth=density;canvas.drawCircle(pointer.x.toFloat(),pointer.y.toFloat(),20*density,pen)
+    }
+    private fun calibrationTouch(event: MotionEvent): Boolean {
+        val viewPoint=V2(event.x/width.coerceAtLeast(1).toDouble(),event.y/height.coerceAtLeast(1).toDouble())
+        val visible=viewport?.let {viewPoint.x in it.left..it.right && viewPoint.y in it.top..it.bottom} ?: true
+        val point=if(visible)mapping?.toImage(viewPoint)else null
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            parent?.requestDisallowInterceptTouchEvent(true);calibrationMultitouch=false;calibrationGesture=point!=null
+            draggingCorner=corners.indices.minByOrNull {i->val p=xy(corners[i],currentMapping());hypot(p.x-event.x,p.y-event.y)}
+                ?.takeIf {i->val p=xy(corners[i],currentMapping());hypot(p.x-event.x,p.y-event.y)<=32*density} ?: -1
+            if(draggingCorner>=0)selectedCorner=draggingCorner
+            aim=point;invalidate();return true
+        }
+        if(event.pointerCount>1 || event.actionMasked==MotionEvent.ACTION_POINTER_DOWN){calibrationMultitouch=true;aim=null;invalidate();return true}
+        if(event.actionMasked==MotionEvent.ACTION_MOVE && !calibrationMultitouch && calibrationGesture) {
+            aim=point
+            if(point!=null && draggingCorner>=0)onCornerMove?.invoke(draggingCorner,point)
+            invalidate()
+        }
+        if(event.actionMasked==MotionEvent.ACTION_UP) {
+            performClick()
+            if(!calibrationMultitouch && calibrationGesture && point!=null) {
+                if(draggingCorner>=0)onCornerMove?.invoke(draggingCorner,point)
+                else if(corners.size<4)onPoint?.invoke(point)
+            } else if(!calibrationMultitouch)onCalibrationMiss?.invoke()
+            aim=null;draggingCorner=-1;calibrationGesture=false;parent?.requestDisallowInterceptTouchEvent(false);invalidate()
+        }
+        if(event.actionMasked==MotionEvent.ACTION_CANCEL){aim=null;draggingCorner=-1;calibrationGesture=false;parent?.requestDisallowInterceptTouchEvent(false);invalidate()}
+        return true
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if(calibrationEditing)return calibrationTouch(event)
         if(event.actionMasked==MotionEvent.ACTION_DOWN)pinched=false
         pinch.onTouchEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_UP && !pinched) {
