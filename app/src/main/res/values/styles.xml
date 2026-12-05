@@ -1,19 +1,25 @@
 <resources>
     <style name="Theme.VeloScope.Base" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#C1AFF2</item>
+        <item name="android:colorAccent">#DEC6FF</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowBackground">#0C0E12</item>
+        <item name="android:windowBackground">#0B0A10</item>
+        <item name="android:colorBackground">#0B0A10</item>
+        <item name="android:navigationBarColor">#0B0A10</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:alertDialogTheme">@style/Theme.VeloScope.Dialog</item>
-        <item name="android:colorControlNormal">#9AA1B2</item>
-        <item name="android:colorControlActivated">#C1AFF2</item>
+        <item name="android:colorControlNormal">#B4ADC4</item>
+        <item name="android:colorControlActivated">#DEC6FF</item>
     </style>
     <style name="Theme.VeloScope" parent="Theme.VeloScope.Base" />
     <style name="Theme.VeloScope.Dialog" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#C1AFF2</item>
-        <item name="android:windowBackground">#12151B</item>
+        <item name="android:colorAccent">#DEC6FF</item>
+        <item name="android:windowBackground">#14121D</item>
+        <item name="android:textColorPrimary">#F7F3FF</item>
+        <item name="android:textColorSecondary">#B4ADC4</item>
+        <item name="android:colorControlNormal">#B4ADC4</item>
+        <item name="android:colorControlActivated">#DEC6FF</item>
         <item name="android:windowMinWidthMajor">92%</item>
         <item name="android:windowMinWidthMinor">92%</item>
         <item name="android:windowSoftInputMode">adjustResize</item>

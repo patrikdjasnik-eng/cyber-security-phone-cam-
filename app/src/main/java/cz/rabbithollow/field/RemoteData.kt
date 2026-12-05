@@ -50,14 +50,13 @@ object RemoteData {
         } finally { c.disconnect() }
     }
     fun product(code: String): JSONObject? {
-        require(code.length in setOf(8,12,13,14) && Labels.validCheckDigit(code)) { "Online katalog vyžaduje platný GTIN/EAN." }
-        val root=try {request("https://world.openfoodfacts.org/api/v2/product/$code.json?fields=product_name,brands,manufacturing_places,quantity,last_modified_t")}
-            catch(e: DataUnavailable){if(e.httpStatus==404)return null else throw e}
-        if(root.optInt("status")==0)return null
-        val p=root.optJSONObject("product") ?: throw DataUnavailable("Katalog vrátil neplatnou odpověď.")
-        return JSONObject().put("name",p.optString("product_name")).put("brand",p.optString("brands"))
-            .put("manufacturing_places",p.optString("manufacturing_places")).put("quantity",p.optString("quantity"))
-            .put("source","https://world.openfoodfacts.org/product/$code").put("source_modified_unix",p.optLong("last_modified_t"))
+        require(FoodProduct.validCode(code)) { "Online katalog vyžaduje platný GTIN/EAN." }
+        val root = try {
+            request("https://world.openfoodfacts.org/api/v2/product/$code.json?fields=${FoodProduct.fields}")
+        } catch(e: DataUnavailable) {
+            if(e.httpStatus == 404) return null else throw e
+        }
+        return FoodProduct.parse(code, root)
     }
     fun prices(code: String): JSONObject {
         require(code.all { it in '0'..'9' } && code.length in setOf(8,12,13,14))
