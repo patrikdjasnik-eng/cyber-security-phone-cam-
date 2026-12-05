@@ -64,6 +64,14 @@ class RoadCalibration(val corners: List<V2>, val width: Double, val length: Doub
         if(abs(w)<1e-8)return null
         return V2((h[0]*p.x+h[1]*p.y+h[2])/w,(h[3]*p.x+h[4]*p.y+h[5])/w).takeIf { it.finite() }
     }
+    /** Zpětný převod metrů pro perspektivní kontrolní mřížku. */
+    fun imagePoint(p: V2): V2? {
+        if(!p.finite() || p.x !in 0.0..width || p.y !in 0.0..length)return null
+        val a=h[0]-p.x*h[6];val b=h[1]-p.x*h[7];val c=h[3]-p.y*h[6];val d=h[4]-p.y*h[7]
+        val u=p.x-h[2];val v=p.y-h[5];val determinant=a*d-b*c
+        if(abs(determinant)<1e-10)return null
+        return V2((u*d-b*v)/determinant,(a*v-u*c)/determinant).takeIf {it.finite()}
+    }
 }
 
 /** Paprsek v ARCore světě: metry, nikoli odhad podle velikosti auta. */

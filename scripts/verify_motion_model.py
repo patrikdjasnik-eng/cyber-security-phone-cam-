@@ -12,15 +12,17 @@ from pathlib import Path
 import sys
 import time
 
-from prepare_model import TARGET, SHA256
+from prepare_model import TARGET, SHA256, ANIMAL_TARGET, ANIMAL_SHA256
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=["traffic", "animals"], default="traffic", help="Model provozu nebo přírody; oba běží offline.")
     parser.add_argument("--case", nargs=2, action="append", required=True,
                         metavar=("OBRAZEK", "TRIDY"), help="Cesta a očekávané třídy oddělené čárkou; lze opakovat.")
     args = parser.parse_args()
-    if not TARGET.is_file() or hashlib.sha256(TARGET.read_bytes()).hexdigest() != SHA256:
+    target, expected_hash = (ANIMAL_TARGET, ANIMAL_SHA256) if args.model == "animals" else (TARGET, SHA256)
+    if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
         parser.error("Chybí ověřený model; spusť python scripts/prepare_model.py.")
     try:
         import mediapipe as mp
@@ -30,9 +32,9 @@ def main():
         parser.error(f"Chybí testovací závislost ({error.name}). Nainstaluj mediapipe==0.10.32 Pillow numpy.")
 
     options = mp.tasks.vision.ObjectDetectorOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(TARGET)),
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(target)),
         running_mode=mp.tasks.vision.RunningMode.IMAGE, max_results=50, score_threshold=0.30)
-    report = {"model_sha256": SHA256, "score_threshold": 0.30, "mediapipe": mp.__version__,
+    report = {"model": args.model, "model_sha256": expected_hash, "score_threshold": 0.30, "mediapipe": mp.__version__,
               "environment": "desktop CPU, nejde o test telefonu", "cases": [], "passed": True}
     with mp.tasks.vision.ObjectDetector.create_from_options(options) as detector:
         for path, expected in args.case:

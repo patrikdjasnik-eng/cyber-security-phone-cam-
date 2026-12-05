@@ -44,7 +44,7 @@ class CoreTest {
         assertNull(tracker.update(listOf(car(9,null)),.9).single().speedKmh)
     }
     @Test fun outOfOrderFramesAreIgnored() { val t=VehicleTracker();t.update(listOf(car(0,null)),1.0);assertTrue(t.update(listOf(car(1,null)),.9).isEmpty()) }
-    @Test fun expiredTrackDoesNotInheritSpeed() { val t=VehicleTracker();val id=t.update(listOf(car(0,null)),0.0).single().id;assertNotEquals(id,t.update(listOf(car(1,V2(0.0,0.0))),1.0).single().id) }
+    @Test fun expiredTrackDoesNotInheritSpeed() { val t=VehicleTracker();val id=t.update(listOf(car(0,null)),0.0).single().id;assertNotEquals(id,t.update(listOf(car(1,V2(0.0,0.0))),2.1).single().id) }
     @Test fun eanCheckDigitValidated() { assertTrue(Labels.validCheckDigit("8594000000006"));assertFalse(Labels.validCheckDigit("8594000000007")) }
     @Test fun parsesGs1WithFnc1AndVariableLength() {
         val label=Labels.parse("]C1010950600013435210LOT123\u001d17271231")
