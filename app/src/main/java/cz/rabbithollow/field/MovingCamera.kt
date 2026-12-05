@@ -29,6 +29,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private var depthLast: Double?=null
     private var depthHeight: Double?=null
     private var depthSamples=0
+    private var depthProbeAt=Double.NEGATIVE_INFINITY
     private var depthEnabled=false
     private fun resetDepthCandidate(){depthSince=null;depthLast=null;depthHeight=null;depthSamples=0}
     private val automatic=AutoCalibration()
@@ -185,6 +186,8 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                     val help=if(now-searchingSince!!>10)" Zem zatím nezaměřena; zamiř na strukturovanou plochu před sebou, nebo použij Ruční."else " Zamiř níž a pomalu telefonem pohybuj."
                     // Hloubkové body jsou metrická záloha, nikoli libovolná rovina ve fiktivní vzdálenosti.
                     if(depthEnabled && usable.isEmpty() && now-searchingSince!!>=2.0) {
+                      if(now-depthProbeAt>=.25 || now<depthProbeAt){
+                        depthProbeAt=now
                         val samples=buildList<V3> {
                             for(y in listOf(.55f,.65f,.75f,.85f,.94f))for(x in listOf(.12f,.30f,.50f,.70f,.88f)) {
                                 val hit=frame.hitTest(drawWidth*x,drawHeight*y).firstOrNull { it.trackable is DepthPoint } ?: continue
@@ -206,6 +209,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                                 publishState("DEPTH · odhad země z hloubkových bodů. Ověř fialovou plochu; platí jen uvnitř ní.")
                             }
                         }
+                      }
                     } else resetDepthCandidate()
                     if(anchor==null)publishState(when {
                         candidates.isEmpty()->"AR sleduje telefon · zemi hledám (${visible.size} viditelných rovin).$help"
