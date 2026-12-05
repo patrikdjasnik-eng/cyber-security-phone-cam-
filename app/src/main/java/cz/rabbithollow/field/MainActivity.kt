@@ -187,8 +187,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     override fun onDestroy() {
         thermoLabel?.dismiss();thermoLabel=null
-        feed.close();ar?.close();if(visionDelegate.isInitialized())inference.execute {vision.close()};inference.shutdown();network.shutdown();persistence.shutdown()
-        if(plateReaderDelegate.isInitialized())plateReaderDelegate.value.close()
+        feed.close();ar?.close();inference.execute {if(visionDelegate.isInitialized())vision.close();if(plateReaderDelegate.isInitialized())plateReaderDelegate.value.close()};inference.shutdown();network.shutdown();persistence.shutdown()
         token="";super.onDestroy()
     }
     private fun dp(value: Int)=(value*resources.displayMetrics.density).roundToInt()
