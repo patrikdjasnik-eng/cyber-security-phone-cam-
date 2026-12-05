@@ -46,6 +46,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private val network=Executors.newSingleThreadExecutor()
     private val persistence=Executors.newSingleThreadExecutor()
     private val tracker=VehicleTracker()
+    private val plateReaderDelegate=lazy {PlateReader()}
+    private val pendingPlate=java.util.concurrent.atomic.AtomicReference<Pair<Int,Int>?>(null)
+    private val plateBusy=AtomicBoolean(false)
+    private var plateRead: Triple<Int,Int,String>?=null // epocha, stopa, kandidát
+    private var trafficIds=emptySet<Int>()
     private val airMotion=AirMotion()
     private val stationaryGate=StationaryGate()
     @Volatile private var animalAir=false
@@ -183,6 +188,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     override fun onDestroy() {
         thermoLabel?.dismiss();thermoLabel=null
         feed.close();ar?.close();if(visionDelegate.isInitialized())inference.execute {vision.close()};inference.shutdown();network.shutdown();persistence.shutdown()
+        if(plateReaderDelegate.isInitialized())plateReaderDelegate.value.close()
         token="";super.onDestroy()
     }
     private fun dp(value: Int)=(value*resources.displayMetrics.density).roundToInt()
@@ -551,6 +557,21 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                     val tracked=tracker.update(vehicles,time,scaleReady=groundMapping!=null)
                     if(version!=epoch.get()){tracker.reset();airMotion.reset();return@execute}
                     val air=if(isAir)airMotion.update(tracked,time,frame.bearing,distances,stationaryGate.ready(SystemClock.elapsedRealtime()/1000.0))else emptyMap()
+                    if(currentTool==Tool.SPEED)pendingPlate.getAndSet(null)?.let { request ->
+                        val target=tracked.firstOrNull {it.id==request.second && MotionClasses.normalized(it.vehicle.label) in setOf("car","truck","bus","motorcycle")}
+                        if(request.first==version && target!=null && plateBusy.compareAndSet(false,true)) {
+                            try {plateReaderDelegate.value.read(bitmap,target.vehicle.box) { result ->
+                                plateBusy.set(false)
+                                runOnUiThread {
+                                    if(active && tool==Tool.SPEED && epoch.get()==version && target.id in trafficIds) {
+                                        val value=result.getOrNull()
+                                        plateRead=value?.let {Triple(version,target.id,it)}
+                                        Toast.makeText(this,when {result.isFailure->"OCR selhalo";value==null->"SPZ není čitelná; přibliž vozidlo";else->"Kandidát SPZ: $value · ověř klepnutím na řádek"},Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }} catch(_:Exception){plateBusy.set(false)}
+                        } else runOnUiThread {if(active && epoch.get()==version)Toast.makeText(this,"Stopa již není dostupná nebo OCR pracuje",Toast.LENGTH_SHORT).show()}
+                    }
                     diagnostics.result(detections.size,SystemClock.elapsedRealtime()-now)
                     runOnUiThread { if(version==epoch.get() && active){if(currentTool==Tool.NATURE){val safeAir=if(isAir && !stationaryGate.ready(SystemClock.elapsedRealtime()/1000.0))tracked.filter {it.vehicle.label=="bird"}.associate {it.id to AirResult(state=AirState.FIX_PHONE)}else air;applyAnimals(tracked,safeAir,time)}else applyVehicles(tracked,time)} }
                 }
@@ -656,8 +677,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun applyVehicles(vehicles: List<TrackedVehicle>,time: Double) {
         detectorFault=false
         diagnostics.measurements(vehicles,time,metricReady)
-        fun readout(t: TrackedVehicle)=if(tool==Tool.NATURE && !MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))"ZVOL LET / ZEMĚ"else t.speedKmh?.let {"%.1f km/h".format(Locale.ROOT,it)} ?: t.state.short
-        hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"${if(tool==Tool.NATURE)MotionClasses.name(t.vehicle.label)+" "else ""}#${t.id} ${readout(t)}","${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}",groundAvailable=if(metricReady && MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))t.vehicle.ground!=null else null) }
+        trafficIds=if(tool==Tool.SPEED)vehicles.map {it.id}.toSet() else emptySet()
+        if(plateRead?.let {it.first!=epoch.get() || it.second !in trafficIds}==true)plateRead=null
+        fun plate(t: TrackedVehicle)=plateRead?.takeIf {it.second==t.id}?.third
+        fun readout(t: TrackedVehicle)=if(tool==Tool.NATURE && !MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))"ZVOL LET / ZEMĚ"else t.speedKmh?.let {"≈ %.1f km/h".format(Locale.ROOT,it)} ?: t.state.short
+        hud.targets=vehicles.map { t -> HudTarget(t.vehicle.box,"${if(tool==Tool.NATURE)MotionClasses.name(t.vehicle.label)+" "else ""}#${t.id} ${readout(t)}","${plate(t)?.let {"SPZ? $it · "} ?: ""}${MotionClasses.name(t.vehicle.label)} · ${(t.vehicle.confidence*100).roundToInt()} % detekce",key="motion-${t.id}",groundAvailable=if(metricReady && MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))t.vehicle.ground!=null else null) }
         hud.targetTime=SystemClock.elapsedRealtime();hud.invalidate();metric.text="${vehicles.size}"
         subtitle.text="${vehicles.count { it.speedKmh!=null }} s odhadem rychlosti"
         bindTrackRows(vehicles,if(tool==Tool.NATURE)"Zatím bez zvířete. Zkus větší objekt v dobrém světle; drobného vzdáleného ptáka model nemusí zachytit."else "Zatím bez detekce. Zkus osobu nebo auto blíž, celé v záběru a za dobrého světla.") {row,t->
@@ -665,6 +689,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             rowText(row,1,"${MotionClasses.name(t.vehicle.label)} · ${t.samples}/${t.requiredSamples} poloh · %.1f s${if(t.lowFps)" · nízké FPS"else ""}".format(Locale.ROOT,t.spanSeconds))
             rowText(row,2,if(t.speedKmh!=null)""else if(tool==Tool.NATURE && !MotionClasses.groundEligible(t.vehicle.label,birdsOnGround))"Pro ptáka v letu zvol Let. Měření na zemi vyžaduje potvrzení níže."else t.state.explanation)
             if(tool==Tool.NATURE){row.isFocusable=true;row.contentDescription="Informace: ${MotionClasses.name(t.vehicle.label)} #${t.id}";row.setOnClickListener {showAnimal(t.vehicle.label,t.vehicle.confidence,t.id,readout(t))}}
+            else if(MotionClasses.normalized(t.vehicle.label) in setOf("car","truck","bus","motorcycle")) {
+                val detail=(row.getChildAt(2) as TextView).text.toString()
+                rowText(row,2,listOf(detail,plate(t)?.let {"SPZ? $it · ověř klepnutím"} ?: "Klepni pro čtení SPZ").filter {it.isNotBlank()}.joinToString("\n"))
+                row.isFocusable=true;row.contentDescription="Čtení SPZ vozidla #${t.id}";row.setOnClickListener {showPlate(t.id)}
+            } else {row.setOnClickListener(null);row.isClickable=false;row.isFocusable=false;row.contentDescription=null}
         }
         vehicles.forEach {t->
             if(tool==Tool.SPEED && t.speedKmh!=null && time-(lastSpeedSaved[t.id] ?: Double.NEGATIVE_INFINITY)>=1 && speedRows.size<5000) {
@@ -697,6 +726,34 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             }
         }
         updateMeasurementHint(phase.caption,detail,phase)
+    }
+    private fun showPlate(id: Int) {
+        if(id !in trafficIds || !active || tool!=Tool.SPEED)return
+        val version=epoch.get()
+        val candidate=plateRead?.takeIf {it.first==version && it.second==id}?.third
+        if(candidate==null) {
+            if(plateBusy.get()){Toast.makeText(this,"OCR právě pracuje",Toast.LENGTH_SHORT).show();return}
+            pendingPlate.set(version to id)
+            Toast.makeText(this,"Zamiř na čitelnou SPZ vybraného vozidla",Toast.LENGTH_SHORT).show()
+            return
+        }
+        val form=detailForm()
+        form.addView(text("OCR může zaměnit znaky. Ověř celý údaj podle skutečného vozidla. Do webu se nepřenáší obraz; značku vložíš sám.",12f,muted))
+        val field=input("Registrační značka",candidate);form.addView(field)
+        fun open(url: String){
+            val plate=PlateFormat.candidate(listOf(field.text.toString()))
+            if(plate==null){field.error="Ověř běžnou českou sedmimístnou SPZ";return}
+            try {
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url)))
+                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("SPZ",plate))
+                Toast.makeText(this,"SPZ zkopírována; vlož ji do vyhledávání",Toast.LENGTH_SHORT).show()
+            } catch(_:android.content.ActivityNotFoundException){field.error="Chybí webový prohlížeč"}
+        }
+        form.addView(button("Policie ČR · pátrání"){open("https://policie.gov.cz/patrani-vozidla")})
+        form.addView(button("RZ Info · veřejné údaje"){open("https://rzinfo.cz/")})
+        AlertDialog.Builder(this).setTitle("Ověření SPZ").setView(ScrollView(this).apply {addView(form)})
+            .setNeutralButton("Číst znovu"){_,_->plateRead=null;if(!plateBusy.get())pendingPlate.set(version to id)}
+            .setPositiveButton("Zavřít",null).show()
     }
     private fun rowText(row: LinearLayout,index: Int,value: String) {
         val view=row.getChildAt(index) as TextView
@@ -872,6 +929,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun clearSpeedReadout() {if(measuring && ::rows.isInitialized){rows.removeAllViews();metric.text="—";subtitle.text="čekám na nové platné měření"}}
     private fun invalidateCalibration() {
         calibration=null;arHasScale=false;metricReady=false;groundPhase=null;detectorFault=false;calibrating=false;calibrationDraft=null;calibrationNotice=null
+        pendingPlate.set(null);plateRead=null;trafficIds=emptySet()
         tracker.reset();airMotion.reset();airRanges.clear();latestAnimals=emptyList();latestAir=emptyMap();lastSpeedSaved.clear();clearSpeedReadout()
         if(::hud.isInitialized){hud.removeCallbacks(calibrationStabilityRefresh);hud.calibrationEditing=false;hud.corners=emptyList();hud.calibrationGrid=emptyList();hud.planeOutline=emptyList();hud.targets=emptyList();hud.pointMode=usingAr;updateMeasurementHint();hud.postInvalidate()}
     }
