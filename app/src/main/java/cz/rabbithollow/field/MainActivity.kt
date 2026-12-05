@@ -118,6 +118,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private val muted=Studio.muted
     private val purple=Studio.violet
     private val line=Studio.line
+    private var thermoLabel: ThermoLabelDialog? = null
+    private val thermoPhoto = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) thermoLabel?.receive(uri)
+    }
     private val permissions=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed -> renderTool();if(allowed)startCamera() else setStatus("Pro tento nástroj je potřeba povolit zadní kameru.") }
     private val export=registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if(uri!=null)try { contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use { it.write("\uFEFF");it.write(pendingCsv) };setStatus("CSV export byl uložen.") }
@@ -166,6 +170,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         super.onPause()
     }
     override fun onDestroy() {
+        thermoLabel?.dismiss();thermoLabel=null
         feed.close();ar?.close();if(visionDelegate.isInitialized())inference.execute {vision.close()};inference.shutdown();network.shutdown();persistence.shutdown()
         token="";super.onDestroy()
     }
@@ -271,8 +276,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=StudioIconButton(this,icon,label,active).apply {setOnClickListener {action()}}
     private fun appMenu() {
-        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů")) {_,index->
-            if(index==0)AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setMessage("Verze ${BuildConfig.VERSION_NAME}\n\nOptické měření, skenování štítků a rozpoznávání zvířat.\n\nSnímky se zpracovávají v telefonu. Online katalogy a konektor vozidel používají síť po tvém zadání. Rychlosti jsou experimentální a vyžadují správné měřítko.\n\nRabbitHollow / Patrik Djasník").setPositiveButton("Zavřít",null).show()
+        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů", "Teplotní štítek · experiment")) {_,index->
+            if(index==2) {
+                thermoLabel = ThermoLabelDialog(this) { thermoPhoto.launch("image/*") }.also { it.show() }
+            } else if(index==0)AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setMessage("Verze ${BuildConfig.VERSION_NAME}\n\nOptické měření, skenování štítků a rozpoznávání zvířat.\n\nSnímky se zpracovávají v telefonu. Online katalogy a konektor vozidel používají síť po tvém zadání. Rychlosti jsou experimentální a vyžadují správné měřítko.\n\nRabbitHollow / Patrik Djasník").setPositiveButton("Zavřít",null).show()
             else {
                 val body=assets.open("licenses/EfficientDet-Apache-2.0.txt").bufferedReader().use {it.readText()}
                 AlertDialog.Builder(this).setTitle("Licence modelů").setView(ScrollView(this).apply {addView(text(body,12f,muted).apply {setPadding(dp(22),dp(12),dp(22),dp(12));setTextIsSelectable(true)})}).setPositiveButton("Zavřít",null).show()

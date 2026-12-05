@@ -66,3 +66,18 @@ Kontrakt odpovědi (pouze příklad formátu, ne skutečný výpis):
 ```
 
 Nenalezeno: `{"status":"not_found","source":"…","as_of":"…"}`. Chybějící údaje mají `null`, nikoli domnělé „v pořádku“. Při změně poskytovatele smaž staré uložené výpisy.
+
+### Experiment: teplotní štítek pro dílnu
+
+V nabídce aplikace otevři **Teplotní štítek · experiment**. Vyber fotografii
+skutečného termocitlivého kontaktního štítku, klepni do barevného políčka
+a přiřaď známou teplotu z nezávislého kontaktního měření. Zopakuj to pro
+alespoň dvě rozlišitelné barvy stejného typu štítku (nejvýše osm referencí).
+Potom vyber fotku kontrolovaného štítku a porovnej vzorek s kalibrací.
+
+Pracuj pod stejným rozptýleným osvětlením, bez blesku, odlesků a filtrů.
+Výsledek je orientační shoda barvy s referencí, nikoli nově změřená teplota,
+interpolace, termovize nebo náhrada teploměru. Při nejasné barvě nebo chybějící
+shodě se výsledek neukáže. Jde o vývojový náhled, nepoužívej ho pro bezpečnostní
+rozhodnutí. Fotografie a kalibrace se neodesílají ani neukládají aplikací;
+reference zaniknou zavřením dialogu.
