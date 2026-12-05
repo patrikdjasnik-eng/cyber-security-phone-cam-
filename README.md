@@ -81,3 +81,11 @@ interpolace, termovize nebo náhrada teploměru. Při nejasné barvě nebo chyb�
 shodě se výsledek neukáže. Jde o vývojový náhled, nepoužívej ho pro bezpečnostní
 rozhodnutí. Fotografie a kalibrace se neodesílají ani neukládají aplikací;
 reference zaniknou zavřením dialogu.
+
+## 0.6.1
+
+- **Provoz:** fialová plocha je vidět i při ruční kalibraci. Indikátor na obrazu a stav pod kamerou odlišují chybějící kalibraci, zarovnání, plochu mimo záběr, objekt mimo plochu, sběr bodů a orientační výsledek. Po ztrátě použitelné plochy se staré km/h skryjí. Tlačítko **Ruční nastavení** otevře záložní postup z AR přímo.
+- **Sklad:** zapni **Rozpoznávat potraviny online po skenu** pro dohledávání běžného EAN/UPC v Open Food Facts. Výchozí stav je vypnuto. Katalogu se odesílá pouze kód výrobku, ne snímek ani plný obsah etikety. U nalezeného zboží se jméno ukáže v seznamu a klepnutím otevřeš složení a výživové údaje. Ruční dohledání funguje z detailu zboží. Cena je samostatný dotaz.
+- **Potraviny:** zobrazuje se pouze to, co eviduje veřejný katalog pro přesný GTIN. Chybějící hodnoty nejsou nuly. Údaje mohou být neaktuální; při alergii se řiď obalem. Je-li v katalogu nejasná jednotka 100 g / 100 ml, ověř ji na obalu.
+- **Vzhled:** nový adaptivní a monochromatický monogram, nové tmavé plochy, viditelnější navigace a sjednocené dialogy. Rozhraní zůstává na výšku, bez oddělených karet.
+- **Instalace:** běžný preview build má původní ID `cz.rabbithollow.field.preview` a pro aktualizaci musí být podepsán stejným klíčem jako 0.6.0. Volitelné `:app:assembleDebug -PsideBySidePreview=true` vytvoří samostatný `cz.rabbithollow.field.preview.next` (v telefonu **VeloScope 0.6.1 Preview**), který funguje vedle 0.6.0 bez přepsání aplikace nebo jejích dat. Nemá přístup ke staré databázi.

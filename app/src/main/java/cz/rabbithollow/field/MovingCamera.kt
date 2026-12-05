@@ -46,12 +46,17 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private fun buffer(values: FloatArray): FloatBuffer=ByteBuffer.allocateDirect(values.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {put(values);position(0)}
     private val vertices=buffer(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f))
     private val uv=buffer(FloatArray(8))
+    private val lastMessage=AtomicReference<String?>(null)
+    private fun publishState(message: String) {
+        if(lastMessage.getAndSet(message)!=message)onState(message)
+    }
     private val pendingTap=AtomicReference<V2?>(null)
     init { surface.setEGLContextClientVersion(2);surface.preserveEGLContextOnPause=true;surface.setRenderer(this) }
     fun start(): Boolean {
         if(running)return true
+        lastMessage.set(null)
         return try {
-            if(ArCoreApk.getInstance().requestInstall(activity,!installRequested)==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;onState("Připravuji Služby Google Play pro AR. Dokonči instalaci; pak lze AR používat offline.");return false}
+            if(ArCoreApk.getInstance().requestInstall(activity,!installRequested)==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;publishState("Připravuji Služby Google Play pro AR. Dokonči instalaci; pak lze AR používat offline.");return false}
             if(session==null) {
                 session=Session(activity).also { s -> s.configure(Config(s).apply {
                     planeFindingMode=Config.PlaneFindingMode.HORIZONTAL
@@ -66,9 +71,9 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             lastTime=0L;lastCamera=null;hadTracking=false
             session!!.resume();surface.onResume()
             running=true
-            onState("AUTO AR · zamiř na zem a chvíli telefonem pomalu pohybuj. Hledám metrickou rovinu.")
+            publishState("AUTO AR · zamiř na zem a chvíli telefonem pomalu pohybuj. Hledám metrickou rovinu.")
             true
-        } catch(e: Exception){ onState("Automatické AR není dostupné (${e.javaClass.simpleName}). Zkus režim Ruční nebo aktualizaci Služeb Google Play pro AR.");false }
+        } catch(e: Exception){ publishState("Automatické AR není dostupné (${e.javaClass.simpleName}). Zkus režim Ruční nebo aktualizaci Služeb Google Play pro AR.");false }
     }
     fun selectPlane(p: V2) { pendingTap.set(p) }
     fun recalibrate(){pendingReset.set(true)}
@@ -116,7 +121,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             if(camera.trackingState!=TrackingState.TRACKING) {
                 if(hadTracking)invalidateRoad()
                 hadTracking=false
-                onState("AR nesleduje polohu. Pomalu zamiř na osvětlenou zem s viditelnou strukturou; rychlost pozastavena.")
+                publishState("AR nesleduje polohu. Pomalu zamiř na osvětlenou zem s viditelnou strukturou; rychlost pozastavena.")
                 return
             }
             hadTracking=true
@@ -164,11 +169,11 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 val usable=candidates.filter(automatic::accepts)
                 diagnosticsText="Viditelné roviny: ${visible.size}; kandidáti: ${candidates.size}; vhodní: ${usable.size}. "+candidates.take(6).joinToString {"#${it.id}: plocha %.2f m², pod kamerou %.2f m, vzdálenost %.2f m".format(java.util.Locale.ROOT,it.area,it.heightBelowCamera,it.distance)}
                 val chosen=automatic.observe(candidates,frame.timestamp/1e9)?.let {byId[it]}
-                if(chosen!=null){invalidateRoad();anchor=chosen.plane.createAnchor(chosen.pose);selectedPlane=chosen.plane;onState("AUTO · rovina ukotvena. Ověř fialově vyznačenou zem; klepnutím můžeš vybrat jinou.")}
+                if(chosen!=null){invalidateRoad();anchor=chosen.plane.createAnchor(chosen.pose);selectedPlane=chosen.plane;publishState("AUTO · rovina ukotvena. Ověř fialově vyznačenou zem; klepnutím můžeš vybrat jinou.")}
                 else {
                     val now=frame.timestamp/1e9;if(searchingSince==null)searchingSince=now
                     val help=if(now-searchingSince!!>10)" Zem zatím nezaměřena; zamiř na strukturovanou plochu před sebou, nebo použij Ruční."else " Zamiř níž a pomalu telefonem pohybuj."
-                    onState(when {
+                    publishState(when {
                         candidates.isEmpty()->"AR sleduje telefon · zemi hledám (${visible.size} viditelných rovin).$help"
                         usable.isEmpty()->"AR našlo plochy, zatím žádnou vhodnou zem. Zkus větší a bližší plochu; případně Ruční."
                         else->"Stabilizuji kalibraci · ${(automatic.progress*100).toInt()} % · ${usable.size} vhodných ploch${if(now-searchingSince!!>10)". Sleduj chvíli stejnou zem; případně použij Ruční."else ""}"
@@ -179,14 +184,14 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 val screen=FloatArray(2)
                 frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,rawPoint(tap),Coordinates2d.VIEW,screen)
                 val hit=frame.hitTest(screen[0],screen[1]).firstOrNull(::eligible)
-                if(hit!=null) { invalidateRoad();anchor=hit.createAnchor();selectedPlane=hit.trackable as Plane;onState("AR · vybraná rovina ukotvena · měřítko v metrech určilo AR") }
-                else onState("Rovina vozovky zatím nenalezena. Pomalu namiř na povrch a zkus znovu.")
+                if(hit!=null) { invalidateRoad();anchor=hit.createAnchor();selectedPlane=hit.trackable as Plane;publishState("AR · vybraná rovina ukotvena · měřítko v metrech určilo AR") }
+                else publishState("Rovina vozovky zatím nenalezena. Pomalu namiř na povrch a zkus znovu.")
             }
             val a=anchor?.takeIf { it.trackingState==TrackingState.TRACKING }
             if(anchor!=null && a==null)invalidateRoad()
             val currentAnchor=anchor?.takeIf { it.trackingState==TrackingState.TRACKING }?.pose
             val relativeCamera=currentAnchor?.inverse()?.transformPoint(floatArrayOf(pose.tx(),pose.ty(),pose.tz()))?.let {V3(it[0].toDouble(),it[1].toDouble(),it[2].toDouble())}
-            if(relativeCamera!=null && lastCamera?.let {(relativeCamera-it).length()>3.0}==true){invalidateRoad();onState("AR poloha skokově změněna vůči ukotvení · zaměřuji znovu.");return}
+            if(relativeCamera!=null && lastCamera?.let {(relativeCamera-it).length()>3.0}==true){invalidateRoad();publishState("AR poloha skokově změněna vůči ukotvení · zaměřuji znovu.");return}
             lastCamera=relativeCamera
             val plane=currentAnchor?.let {
                 val n=it.getTransformedAxis(1,1f)
@@ -227,7 +232,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 onFrame(CameraFrame(bitmap,frame.timestamp/1e9,mapping,projection,viewport,outline,finished={inFlight.set(false)}))
             }} catch(e: Exception){inFlight.set(false);throw e}
         } catch(_:NotYetAvailableException) { /* CPU snímek ještě není dostupný. */ }
-        catch(e: Exception) { invalidateRoad();onState("AR kamera přerušena (${e.javaClass.simpleName}) · měření pozastaveno; zkus Ruční nebo nové zaměření.") }
+        catch(e: Exception) { invalidateRoad();publishState("AR kamera přerušena (${e.javaClass.simpleName}) · měření pozastaveno; zkus Ruční nebo nové zaměření.") }
     }
     private fun shader(type: Int,source: String): Int {
         val shader=GLES20.glCreateShader(type);GLES20.glShaderSource(shader,source);GLES20.glCompileShader(shader)

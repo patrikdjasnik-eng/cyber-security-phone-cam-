@@ -8,8 +8,9 @@ android {
         applicationId = "cz.rabbithollow.field"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.6.0"
+        versionCode = 9
+        versionName = "0.6.1"
+        manifestPlaceholders["launcherLabel"] = "@string/app_name"
         ndk { abiFilters += providers.gradleProperty("targetAbi").orElse("arm64-v8a").get() }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -17,7 +18,11 @@ android {
     buildFeatures { buildConfig = true }
     androidResources { noCompress += "tflite" }
     buildTypes {
-        debug { applicationIdSuffix = ".preview" }
+        debug {
+            val isolated = providers.gradleProperty("sideBySidePreview").orNull == "true"
+            applicationIdSuffix = if (isolated) ".preview.next" else ".preview"
+            if (isolated) manifestPlaceholders["launcherLabel"] = "VeloScope 0.6.1 Preview"
+        }
         release { isMinifyEnabled = false }
     }
     testOptions { unitTests.isIncludeAndroidResources = true }

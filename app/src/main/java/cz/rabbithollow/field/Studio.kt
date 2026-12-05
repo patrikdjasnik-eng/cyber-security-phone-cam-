@@ -13,33 +13,112 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 object Studio {
-    val background=Color.rgb(12,14,18)
-    val surface=Color.rgb(18,21,27)
-    val raised=Color.rgb(27,30,38)
-    val ink=Color.rgb(238,240,246)
-    val muted=Color.rgb(154,161,178)
-    val line=Color.rgb(43,47,58)
-    val violet=Color.rgb(193,175,242)
-    val accent=Color.rgb(101,79,157)
-    val green=Color.rgb(146,199,177)
+    // Obsidian foundation, lilac signal and warm-neutral graphite surfaces.
+    val background=Color.rgb(11,10,16)
+    val surface=Color.rgb(20,18,29)
+    val raised=Color.rgb(31,27,42)
+    val ink=Color.rgb(247,243,255)
+    val muted=Color.rgb(180,173,196)
+    val line=Color.rgb(54,48,70)
+    val violet=Color.rgb(222,198,255)
+    val accent=Color.rgb(100,70,164)
+    val green=Color.rgb(158,220,192)
+    private const val rowTint=0x13DEC6FF
+    private val feedback=ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_pressed),intArrayOf(android.R.attr.state_focused),intArrayOf()),
+        intArrayOf(0x33DEC6FF,0x24DEC6FF,0x1CDEC6FF)
+    )
+
     fun dp(context: Context,value: Float)=value*context.resources.displayMetrics.density
     fun shape(context: Context,color: Int,stroke: Boolean=true,radius: Float=8f)=GradientDrawable().apply {
-        setColor(color);cornerRadius=dp(context,radius);if(stroke)setStroke(dp(context,1f).toInt().coerceAtLeast(1),line)
+        setColor(color);cornerRadius=dp(context,radius)
+        if(stroke)setStroke(dp(context,1f).toInt().coerceAtLeast(1),line)
     }
-    fun ripple(context: Context,color: Int,stroke: Boolean=true)=RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),shape(context,color,stroke),shape(context,Color.WHITE,false))
-    /** Souvislý seznam: linka a odezva na dotyk, bez jednotlivých dlaždic. */
-    fun row(context: Context,selected: Boolean=false)=RippleDrawable(ColorStateList.valueOf(0x18C1AFF2),
-        object: Drawable() {
-            private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-            override fun draw(canvas: Canvas) {
-                if(selected){paint.color=0x14C1AFF2;canvas.drawRect(bounds,paint)}
-                paint.color=if(selected)violet else line
-                canvas.drawRect(bounds.left.toFloat(),bounds.bottom-dp(context,if(selected)2f else .7f),bounds.right.toFloat(),bounds.bottom.toFloat(),paint)
+
+    /** Header and rail read as edge-to-edge shelves, not as individual tiles. */
+    fun chrome(context: Context,bottom: Boolean)=object: Drawable() {
+        private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun draw(canvas: Canvas) {
+            paint.shader=LinearGradient(0f,bounds.top.toFloat(),0f,bounds.bottom.toFloat(),
+                if(bottom)surface else raised,if(bottom)background else surface,Shader.TileMode.CLAMP)
+            canvas.drawRect(bounds,paint)
+            paint.shader=null
+            paint.color=line
+            val h=dp(context,1f)
+            if(bottom)canvas.drawRect(bounds.left.toFloat(),bounds.top.toFloat(),bounds.right.toFloat(),bounds.top+h,paint)
+            else canvas.drawRect(bounds.left.toFloat(),bounds.bottom-h,bounds.right.toFloat(),bounds.bottom.toFloat(),paint)
+        }
+        override fun setAlpha(alpha: Int){paint.alpha=alpha}
+        override fun setColorFilter(filter: ColorFilter?){paint.colorFilter=filter}
+        @Deprecated("Drawable opacity") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    }
+
+    fun ripple(context: Context,color: Int,stroke: Boolean=true)=RippleDrawable(
+        feedback,
+        if(color==accent)GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.rgb(112,82,182),Color.rgb(80,54,139))).apply {cornerRadius=dp(context,10f)}
+        else shape(context,color,stroke,10f),
+        shape(context,Color.WHITE,false,10f)
+    )
+
+    /** Row emphasis is a small edge stripe and a divider, not a bordered tile. */
+    fun row(context: Context,selected: Boolean=false)=RippleDrawable(feedback,object: Drawable() {
+        private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun draw(canvas: Canvas) {
+            if(selected){
+                paint.color=rowTint
+                canvas.drawRect(bounds,paint)
             }
-            override fun setAlpha(alpha: Int){paint.alpha=alpha}
-            override fun setColorFilter(filter: ColorFilter?){paint.colorFilter=filter}
+            paint.color=if(selected)violet else line
+            val rule=dp(context,if(selected)1.5f else 1f)
+            canvas.drawRect(bounds.left.toFloat(),bounds.bottom-rule,bounds.right.toFloat(),bounds.bottom.toFloat(),paint)
+        }
+        override fun setAlpha(alpha: Int){paint.alpha=alpha}
+        override fun setColorFilter(filter: ColorFilter?){paint.colorFilter=filter}
+        @Deprecated("Drawable opacity") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    },shape(context,Color.WHITE,false,0f))
+
+    /** The active marker is a locator on the rail, not a boxed navigation item. */
+    fun nav(context: Context,selected: Boolean)=RippleDrawable(
+        feedback,
+        if(selected)object: Drawable() {
+            private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+            private var halo: Shader?=null
+            private var opacity=255
+
+            override fun onBoundsChange(bounds: Rect) {
+                val center=bounds.exactCenterX()
+                val top=bounds.top.toFloat()
+                val radius=(bounds.width()/2f).coerceIn(1f,dp(context,48f))
+                val verticalRadius=dp(context,20f).coerceAtMost(radius)
+                // Fade on both axes to prevent the visible square corners of a segment wash.
+                halo=RadialGradient(center,top,radius,0x24DEC6FF,0x00DEC6FF,Shader.TileMode.CLAMP)
+                    .apply {setLocalMatrix(Matrix().apply {setScale(1f,verticalRadius/radius,center,top)})}
+            }
+
+            override fun draw(canvas: Canvas) {
+                val top=bounds.top.toFloat()
+                val center=bounds.exactCenterX()
+                val half=dp(context,11f).coerceAtMost(bounds.width()/2f)
+                val thickness=dp(context,2f)
+                halo?.let {
+                    paint.color=Color.WHITE
+                    paint.alpha=opacity
+                    paint.shader=it
+                    canvas.drawRect(bounds,paint)
+                    paint.shader=null
+                }
+                paint.color=violet
+                paint.alpha=opacity
+                canvas.drawRoundRect(center-half,top,center+half,top+thickness,thickness/2f,thickness/2f,paint)
+            }
+
+            override fun setAlpha(alpha: Int){opacity=alpha;invalidateSelf()}
+            override fun setColorFilter(filter: ColorFilter?){paint.colorFilter=filter;invalidateSelf()}
             @Deprecated("Drawable opacity") override fun getOpacity()=PixelFormat.TRANSLUCENT
-        },shape(context,Color.WHITE,false,0f))
+        }else null,shape(context,Color.WHITE,false,0f)
+    )
+
 }
 
 /** Ikona je skutečně centrovaný View; nezávisí na skryté textové základně ani velikosti písma. */
@@ -51,7 +130,7 @@ class StudioIconButton(context: Context,iconName: String,label: String,active: B
     }
     fun setActive(active: Boolean) {
         isSelected=active;icon.iconColor=if(active)Studio.violet else Studio.ink
-        background=Studio.ripple(context,if(active)0x18C1AFF2 else Color.TRANSPARENT,false);invalidate()
+        background=Studio.ripple(context,if(active)0x1BDEC6FF else Color.TRANSPARENT,false);invalidate()
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -63,7 +142,7 @@ class StudioIconButton(context: Context,iconName: String,label: String,active: B
 
 /** Monoline ikony mají stejnou optickou tloušťku a nenahrazují čitelné popisky. */
 class StudioIcon(private val context: Context,private val name: String,var iconColor: Int=Studio.muted): Drawable() {
-    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {style=Paint.Style.STROKE;strokeWidth=1.65f;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {style=Paint.Style.STROKE;strokeWidth=1.8f;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
     private val path=Path()
     override fun draw(canvas: Canvas) {
         val saved=canvas.save();canvas.translate(bounds.left.toFloat(),bounds.top.toFloat());canvas.scale(bounds.width()/24f,bounds.height()/24f)
@@ -72,8 +151,25 @@ class StudioIcon(private val context: Context,private val name: String,var iconC
         when(name) {
             "scan"->{line(3f,8f,3f,4f);line(3f,4f,7f,4f);line(17f,4f,21f,4f);line(21f,4f,21f,8f);line(3f,16f,3f,20f);line(3f,20f,7f,20f);line(17f,20f,21f,20f);line(21f,20f,21f,16f);for(x in listOf(7f,10f,12f,16f))line(x,8f,x,16f)}
             "speed"->{canvas.drawArc(RectF(3f,4f,21f,22f),185f,170f,false,pen);line(12f,13f,17f,8f);line(5f,18f,19f,18f);canvas.drawCircle(12f,13f,1f,pen)}
-            "paw"->{canvas.drawOval(RectF(3f,6f,7f,12f),pen);canvas.drawOval(RectF(8f,3f,12f,9f),pen);canvas.drawOval(RectF(14f,3f,18f,9f),pen);canvas.drawOval(RectF(19f,7f,23f,13f),pen);path.moveTo(6f,18f);path.cubicTo(6f,14f,10f,11f,13f,11f);path.cubicTo(16f,11f,20f,15f,20f,18f);path.cubicTo(20f,22f,16f,20f,13f,20f);path.cubicTo(10f,20f,6f,23f,6f,18f);canvas.drawPath(path,pen)}
-            "car"->{path.moveTo(4f,16f);path.lineTo(4f,12f);path.lineTo(6f,11f);path.lineTo(8f,6f);path.lineTo(17f,6f);path.lineTo(19f,11f);path.lineTo(21f,12f);path.lineTo(21f,17f);path.lineTo(4f,17f);canvas.drawPath(path,pen);line(6f,11f,19f,11f);line(6f,18f,6f,20f);line(19f,18f,19f,20f);line(7f,14f,9f,14f);line(16f,14f,18f,14f)}
+            "paw"->{
+                for((x,y) in listOf(4.7f to 9.5f,9.3f to 6.5f,14.7f to 6.5f,19.3f to 9.5f))
+                    canvas.drawOval(RectF(x-1.6f,y-2.4f,x+1.6f,y+2.4f),pen)
+                path.moveTo(6f,17.4f)
+                path.cubicTo(6f,15.2f,9.7f,11.8f,12f,11.8f)
+                path.cubicTo(14.3f,11.8f,18f,15.2f,18f,17.4f)
+                path.cubicTo(18f,21.2f,14.5f,19.9f,12f,19.9f)
+                path.cubicTo(9.5f,19.9f,6f,21.2f,6f,17.4f)
+                path.close()
+                canvas.drawPath(path,pen)
+            }
+            "car"->{
+                path.moveTo(4f,17.5f);path.lineTo(4f,12.5f);path.lineTo(6.3f,10.8f)
+                path.lineTo(8f,6.6f);path.lineTo(16f,6.6f);path.lineTo(17.7f,10.8f)
+                path.lineTo(20f,12.5f);path.lineTo(20f,17.5f);path.close();canvas.drawPath(path,pen)
+                line(6.3f,10.8f,17.7f,10.8f)
+                line(6.2f,17.5f,6.2f,19.5f);line(17.8f,17.5f,17.8f,19.5f)
+                line(6.8f,14f,8.5f,14f);line(15.5f,14f,17.2f,14f)
+            }
             "pause"->{line(8f,5f,8f,19f);line(16f,5f,16f,19f)}
             "play"->{path.moveTo(8f,4f);path.lineTo(19f,12f);path.lineTo(8f,20f);path.close();canvas.drawPath(path,pen)}
             "export"->{line(12f,3f,12f,15f);line(8f,7f,12f,3f);line(12f,3f,16f,7f);path.moveTo(5f,13f);path.lineTo(5f,20f);path.lineTo(19f,20f);path.lineTo(19f,13f);canvas.drawPath(path,pen)}
@@ -102,18 +198,28 @@ class StudioIcon(private val context: Context,private val name: String,var iconC
 
 class StudioNav(context: Context,val label: String,iconName: String): LinearLayout(context) {
     private val icon=StudioIcon(context,iconName)
-    private val caption=TextView(context)
-    private val glyph=View(context).apply {background=icon}
+    private val caption=TextView(context).apply {importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO}
+    private val glyph=View(context).apply {background=icon;importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO}
+    private var renderedActive: Boolean?=null
     init {
         orientation=VERTICAL;gravity=Gravity.CENTER;isClickable=true;isFocusable=true;contentDescription=label
         minimumHeight=Studio.dp(context,68f).toInt();setPadding(Studio.dp(context,4f).toInt(),Studio.dp(context,9f).toInt(),Studio.dp(context,4f).toInt(),Studio.dp(context,9f).toInt())
         addView(glyph,LayoutParams(Studio.dp(context,24f).toInt(),Studio.dp(context,24f).toInt()))
-        caption.text=label;caption.textSize=10f;caption.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);caption.gravity=Gravity.CENTER
+        caption.text=label;caption.textSize=11f;caption.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);caption.gravity=Gravity.CENTER
         caption.includeFontPadding=false;caption.maxLines=2
         addView(caption,LayoutParams(-1,-2).apply {topMargin=Studio.dp(context,6f).toInt()});setActive(false)
     }
     fun setActive(active: Boolean) {
-        isSelected=active;icon.iconColor=if(active)Studio.violet else Studio.muted;glyph.invalidate();caption.setTextColor(icon.iconColor)
-        background=Studio.row(context,active)
+        if(renderedActive==active)return
+        renderedActive=active
+        isSelected=active
+        icon.iconColor=if(active)Studio.violet else Studio.muted
+        glyph.invalidate()
+        caption.setTextColor(icon.iconColor)
+        background=Studio.nav(context,active)
+    }
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo){
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className="android.widget.Button"
     }
 }

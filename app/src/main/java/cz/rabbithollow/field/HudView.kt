@@ -49,6 +49,7 @@ class HudView(context: Context): View(context) {
     var labels=true
     var paused=false
     var measurementNote=""
+    var measurementColor=Studio.violet
     var hint="ZAMIŘ NA ŠTÍTKY"
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
     private val path=Path()
@@ -100,10 +101,10 @@ class HudView(context: Context): View(context) {
             pen.color=0x38FFFFFF;pen.strokeWidth=density*.7f
             for(i in 1..2){val x=frame.left+frame.width()*i/3;val y=frame.top+frame.height()*i/3;canvas.drawLine(x,frame.top,x,frame.bottom,pen);canvas.drawLine(frame.left,y,frame.right,y,pen)}
         }
-        if(arMode && !paused && planeOutline.size>=3 && mapping!=null) {
+        if(!paused && planeOutline.size>=3 && mapping!=null) {
             val saved=canvas.save();canvas.clipRect(frame)
             path.reset();planeOutline.forEachIndexed {i,p->val q=xy(p,m);if(i==0)path.moveTo(q.x.toFloat(),q.y.toFloat())else path.lineTo(q.x.toFloat(),q.y.toFloat())};path.close()
-            pen.style=Paint.Style.FILL;pen.color=0x18BB9DF9;canvas.drawPath(path,pen)
+            pen.style=Paint.Style.FILL;pen.color=0x30BB9DF9;canvas.drawPath(path,pen)
             pen.style=Paint.Style.STROKE;pen.color=Studio.violet;pen.strokeWidth=1.5f*density;canvas.drawPath(path,pen)
             canvas.restoreToCount(saved)
         }
@@ -199,8 +200,9 @@ class HudView(context: Context): View(context) {
         if(!noteBounds.isEmpty) {
             pen.typeface=medium;pen.textSize=11*density;pen.style=Paint.Style.FILL
             val label=fitText(measurementNote,noteBounds.width()-24*density)
-            pen.color=0xE512131B.toInt();canvas.drawRect(noteBounds,pen)
-            pen.color=Studio.violet;canvas.drawText(label,noteBounds.left+12*density,noteBounds.top+20*density,pen)
+            pen.color=0xF512131B.toInt();canvas.drawRoundRect(noteBounds,5*density,5*density,pen)
+            pen.color=measurementColor;canvas.drawRoundRect(noteBounds.left+4*density,noteBounds.top+8*density,noteBounds.left+7*density,noteBounds.bottom-8*density,1.5f*density,1.5f*density,pen)
+            canvas.drawText(label,noteBounds.left+13*density,noteBounds.top+20*density,pen)
         }
         if(calibrationEditing)drawMagnifier(canvas,m)
     }
