@@ -34,6 +34,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mediapipe:tasks-vision:0.10.32")
     implementation("com.google.ar:core:1.50.0")
     testImplementation("junit:junit:4.13.2")
