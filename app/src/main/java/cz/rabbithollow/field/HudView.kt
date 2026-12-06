@@ -18,6 +18,7 @@ class HudView(context: Context): View(context) {
     var mapping: FrameMapping?=null
         set(value){field=value;invalidate()}
     var viewport: Box?=null
+    var analysisGuide: Box?=null
     private var previous=emptyMap<String,Box>()
     private var changedAt=0L
     var targets: List<HudTarget> = emptyList()
@@ -181,6 +182,17 @@ class HudView(context: Context): View(context) {
                         canvas.drawText(fitText(target.subtitle,w-18*density),pill.left+9*density,pill.top+31*density,pen)
                     }
                 }
+            }
+        }
+        if(mapping!=null && !paused)analysisGuide?.let {guide->
+            val bounds=m.box(guide)
+            rect.set((bounds.left*width).toFloat(),(bounds.top*height).toFloat(),(bounds.right*width).toFloat(),(bounds.bottom*height).toFloat())
+            if(RectF.intersects(rect,frame)){
+                val arm=min(14*density,min(rect.width(),rect.height())*.4f)
+                bracket(canvas,rect,Studio.violet,1.5f*density,arm)
+                pen.color=Studio.violet;pen.strokeWidth=density
+                canvas.drawLine(rect.centerX()-5*density,rect.centerY(),rect.centerX()+5*density,rect.centerY(),pen)
+                canvas.drawLine(rect.centerX(),rect.centerY()-5*density,rect.centerX(),rect.centerY()+5*density,pen)
             }
         }
         canvas.restoreToCount(overlay)
