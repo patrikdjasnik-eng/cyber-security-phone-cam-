@@ -24,6 +24,14 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private var session: Session?=null
     private var anchor: Anchor?=null
     private var selectedPlane: Plane?=null
+    private var depthPolygon=emptyList<V3>() // v souřadnicích kotvy
+    private var depthSince: Double?=null
+    private var depthLast: Double?=null
+    private var depthHeight: Double?=null
+    private var depthSamples=0
+    private var depthProbeAt=Double.NEGATIVE_INFINITY
+    private var depthEnabled=false
+    private fun resetDepthCandidate(){depthSince=null;depthLast=null;depthHeight=null;depthSamples=0}
     private val automatic=AutoCalibration()
     private val planeIds=mutableMapOf<Plane,Int>()
     private var nextPlaneId=1
@@ -58,7 +66,10 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
         return try {
             if(ArCoreApk.getInstance().requestInstall(activity,!installRequested)==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;publishState("Připravuji Služby Google Play pro AR. Dokonči instalaci; pak lze AR používat offline.");return false}
             if(session==null) {
-                session=Session(activity).also { s -> s.configure(Config(s).apply {
+                session=Session(activity).also { s ->
+                    depthEnabled=s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
+                    s.configure(Config(s).apply {
+                    if(depthEnabled)depthMode=Config.DepthMode.AUTOMATIC
                     planeFindingMode=Config.PlaneFindingMode.HORIZONTAL
                     focusMode=Config.FocusMode.AUTO
                     updateMode=Config.UpdateMode.LATEST_CAMERA_IMAGE
@@ -77,7 +88,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     }
     fun selectPlane(p: V2) { pendingTap.set(p) }
     fun recalibrate(){pendingReset.set(true)}
-    fun stop() { surface.onPause();session?.pause();running=false;anchor?.detach();anchor=null;selectedPlane=null;lastCamera=null;searchingSince=null;automatic.reset();planeIds.clear();pendingTap.set(null);pendingReset.set(false)}
+    fun stop() { surface.onPause();session?.pause();running=false;anchor?.detach();anchor=null;selectedPlane=null;depthPolygon=emptyList();resetDepthCandidate();lastCamera=null;searchingSince=null;automatic.reset();planeIds.clear();pendingTap.set(null);pendingReset.set(false)}
     fun close() { stop();session?.close();session=null }
     override fun onSurfaceCreated(gl: GL10?,config: EGLConfig?) {
         val ids=IntArray(1);GLES20.glGenTextures(1,ids,0);texture=ids[0]
@@ -94,7 +105,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     }
     override fun onSurfaceChanged(gl: GL10?,width: Int,height: Int) { w=width;h=height }
     private fun invalidateRoad() {
-        anchor?.detach();anchor=null;selectedPlane=null;lastCamera=null;searchingSince=null;automatic.reset();onInvalidated()
+        anchor?.detach();anchor=null;selectedPlane=null;depthPolygon=emptyList();resetDepthCandidate();lastCamera=null;searchingSince=null;automatic.reset();onInvalidated()
     }
     private fun planeArea(plane: Plane): Double {
         val points=plane.polygon;val count=points.remaining()/2;val offset=points.position()
@@ -173,7 +184,34 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 else {
                     val now=frame.timestamp/1e9;if(searchingSince==null)searchingSince=now
                     val help=if(now-searchingSince!!>10)" Zem zatím nezaměřena; zamiř na strukturovanou plochu před sebou, nebo použij Ruční."else " Zamiř níž a pomalu telefonem pohybuj."
-                    publishState(when {
+                    // Hloubkové body jsou metrická záloha, nikoli libovolná rovina ve fiktivní vzdálenosti.
+                    if(depthEnabled && usable.isEmpty() && now-searchingSince!!>=2.0) {
+                      if(now-depthProbeAt>=.25 || now<depthProbeAt){
+                        depthProbeAt=now
+                        val samples=buildList<V3> {
+                            for(y in listOf(.55f,.65f,.75f,.85f,.94f))for(x in listOf(.12f,.30f,.50f,.70f,.88f)) {
+                                val hit=frame.hitTest(drawWidth*x,drawHeight*y).firstOrNull { it.trackable is DepthPoint } ?: continue
+                                val normal=hit.hitPose.getTransformedAxis(1,1f)
+                                if(normal[1]<.90f)continue
+                                add(V3(hit.hitPose.tx().toDouble(),hit.hitPose.ty().toDouble(),hit.hitPose.tz().toDouble()))
+                            }
+                        }
+                        val ground=DepthGround.fit(samples,cameraPoint)
+                        diagnosticsText += "; Depth: ${samples.size} bodů; ${if(ground==null) "bez roviny" else "kandidát země"}"
+                        if(ground==null)resetDepthCandidate() else {
+                            if(depthLast?.let {now-it>1.0}!=false || depthHeight?.let {kotlin.math.abs(it-ground.height)>.10}!=false){resetDepthCandidate();depthSince=now}
+                            depthLast=now;depthHeight=ground.height;depthSamples++
+                            if(depthSamples>=6 && now-(depthSince ?: now)>=.8){
+                                val center=ground.polygon.reduce {a,b->a+b}*(1.0/ground.polygon.size)
+                                val origin=Pose.makeTranslation(center.x.toFloat(),ground.height.toFloat(),center.y.toFloat())
+                                val local=ground.polygon.map {V3(it.x-center.x,0.0,it.y-center.y)}
+                                invalidateRoad();anchor=s.createAnchor(origin);depthPolygon=local
+                                publishState("DEPTH · odhad země z hloubkových bodů. Ověř fialovou plochu; platí jen uvnitř ní.")
+                            }
+                        }
+                      }
+                    } else resetDepthCandidate()
+                    if(anchor==null)publishState(when {
                         candidates.isEmpty()->"AR sleduje telefon · zemi hledám (${visible.size} viditelných rovin).$help"
                         usable.isEmpty()->"AR našlo plochy, zatím žádnou vhodnou zem. Zkus větší a bližší plochu; případně Ruční."
                         else->"Stabilizuji kalibraci · ${(automatic.progress*100).toInt()} % · ${usable.size} vhodných ploch${if(now-searchingSince!!>10)". Sleduj chvíli stejnou zem; případně použij Ruční."else ""}"
@@ -185,7 +223,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,rawPoint(tap),Coordinates2d.VIEW,screen)
                 val hit=frame.hitTest(screen[0],screen[1]).firstOrNull(::eligible)
                 if(hit!=null) { invalidateRoad();anchor=hit.createAnchor();selectedPlane=hit.trackable as Plane;publishState("AR · vybraná rovina ukotvena · měřítko v metrech určilo AR") }
-                else publishState("Rovina vozovky zatím nenalezena. Pomalu namiř na povrch a zkus znovu.")
+                else publishState("Rovina v bodě zatím nenalezena. Depth může automaticky zaměřit zem; případně použij Ruční.")
             }
             val a=anchor?.takeIf { it.trackingState==TrackingState.TRACKING }
             if(anchor!=null && a==null)invalidateRoad()
@@ -199,7 +237,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
             }
             val worldVertices=selectedPlane?.let {p->val polygon=p.polygon;buildList {
                 while(polygon.remaining()>=2){val q=p.centerPose.transformPoint(floatArrayOf(polygon.get(),0f,polygon.get()));add(V3(q[0].toDouble(),q[1].toDouble(),q[2].toDouble()))}
-            }}.orEmpty()
+            }} ?: currentAnchor?.let {a->depthPolygon.map {v->val q=a.transformPoint(floatArrayOf(v.x.toFloat(),v.y.toFloat(),v.z.toFloat()));V3(q[0].toDouble(),q[1].toDouble(),q[2].toDouble())}}.orEmpty()
             val reference=currentAnchor?.let {a->
                 val x=a.getTransformedAxis(0,1f);val z=a.getTransformedAxis(2,1f)
                 PlaneReference(V3(a.tx().toDouble(),a.ty().toDouble(),a.tz().toDouble()),V3(x[0].toDouble(),x[1].toDouble(),x[2].toDouble()),V3(z[0].toDouble(),z[1].toDouble(),z[2].toDouble()))
