@@ -34,7 +34,7 @@ import kotlin.math.*
 
 /** Nativní pracovní rozhraní. Kamera, databáze a výpočty zůstávají v telefonu. */
 class MainActivity: ComponentActivity(),SensorEventListener {
-    private enum class Tool { SPEED, SCAN, NATURE, VEHICLE }
+    private enum class Tool { SPEED, SCAN, NATURE, VEHICLE, VISION }
     @Volatile private var tool=Tool.SCAN
     @Volatile private var moving=true
     @Volatile private var paused=false
@@ -298,8 +298,9 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=StudioIconButton(this,icon,label,active).apply {setOnClickListener {action()}}
     private fun appMenu() {
-        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů", "Teplotní štítek · experiment")) {_,index->
-            if(index==2) {
+        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů", "Teplotní štítek · experiment", "Vision Lab · objekty, text a barvy")) {_,index->
+            if(index==3) switchTool(Tool.VISION)
+            else if(index==2) {
                 thermoLabel = ThermoLabelDialog(this) { thermoPhoto.launch("image/*") }.also { it.show() }
             } else if(index==0)AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setMessage("Verze ${BuildConfig.VERSION_NAME}\n\nOptické měření, skenování štítků a rozpoznávání zvířat.\n\nSnímky se zpracovávají v telefonu. Online katalogy a konektor vozidel používají síť po tvém zadání. Rychlosti jsou experimentální a vyžadují správné měřítko.\n\nRabbitHollow / Patrik Djasník").setPositiveButton("Zavřít",null).show()
             else {
@@ -349,9 +350,9 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         hud.hint=if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
-        cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
+        cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VISION->"VISION LAB / OPTICKÁ ANALÝZA";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
         val summary=LinearLayout(this).apply {tag="results-heading";gravity=Gravity.CENTER_VERTICAL;isBaselineAligned=false}
-        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
+        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VISION->"Optická analýza";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
         metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",26f,purple)
         subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else "detekovaných osob a vozidel",11f,muted)
         if(tool!=Tool.VEHICLE)summary.addView(metric)
@@ -407,6 +408,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 }
                 updateMeasurementHint()
                 }
+            }
+            Tool.VISION -> {
+                section(inspector,"Živá analýza · offline")
+                inspector.addView(text("Automaticky rozpoznává objekty, latinský text a barvu středu obrazu. Barva závisí na osvětlení; rozměry bez měřítka nejsou dostupné.",12f,muted))
+                addGap(inspector,8);inspector.addView(rows)
             }
             Tool.VEHICLE -> renderVehiclePanel()
         }
@@ -556,6 +562,24 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 if(currentTool==Tool.SCAN) {
                     val codes=vision.codes(bitmap)
                     runOnUiThread { if(version==epoch.get() && active)applyCodes(codes) }
+                } else if(currentTool==Tool.VISION) {
+                    val objects=vision.vehicles(bitmap,universal=true)
+                    val blocks=vision.text(bitmap)
+                    val color=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                    val hex=String.format(Locale.ROOT,"#%06X",color and 0xFFFFFF)
+                    val targets=objects.mapIndexed {i,obj->HudTarget(obj.box,obj.label,"%.0f %%".format(Locale.ROOT,obj.confidence*100),key="object:$i")} +
+                        blocks.mapIndexed {i,block->HudTarget(block.box,block.value.orEmpty().replace('\n',' ').take(80),"OCR",key="text:$i")}
+                    runOnUiThread {
+                        if(version==epoch.get() && active && tool==Tool.VISION){
+                            hud.targets=targets
+                            metric.text=objects.size.toString()
+                            subtitle.text="objekty · ${blocks.size} textových bloků"
+                            rows.removeAllViews()
+                            rows.addView(text("Barva středu: $hex",14f,ink,true))
+                            blocks.take(12).forEach {block->rows.addView(text(block.value.orEmpty().take(500),13f,ink).apply {setTextIsSelectable(true)})}
+                            setStatus("VISION LAB · lokální analýza")
+                        }
+                    }
                 } else {
                     val detections=vision.vehicles(bitmap,animals=currentTool==Tool.NATURE)
                     if(version!=epoch.get())return@execute
