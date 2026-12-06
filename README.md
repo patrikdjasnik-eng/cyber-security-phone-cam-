@@ -89,3 +89,17 @@ reference zaniknou zavřením dialogu.
 - **Potraviny:** zobrazuje se pouze to, co eviduje veřejný katalog pro přesný GTIN. Chybějící hodnoty nejsou nuly. Údaje mohou být neaktuální; při alergii se řiď obalem. Je-li v katalogu nejasná jednotka 100 g / 100 ml, ověř ji na obalu.
 - **Vzhled:** nový adaptivní a monochromatický monogram, nové tmavé plochy, viditelnější navigace a sjednocené dialogy. Rozhraní zůstává na výšku, bez oddělených karet.
 - **Instalace:** běžný preview build má původní ID `cz.rabbithollow.field.preview` a pro aktualizaci musí být podepsán stejným klíčem jako 0.6.0. Volitelné `:app:assembleDebug -PsideBySidePreview=true` vytvoří samostatný `cz.rabbithollow.field.preview.next` (v telefonu **VeloScope 0.6.1 Preview**), který funguje vedle 0.6.0 bez přepsání aplikace nebo jejích dat. Nemá přístup ke staré databázi.
+
+
+## 0.7.0 Preview — Vision Lab
+
+V dolní navigaci otevři **Vision**. Po povolení kamery nepotřebuješ API klíč ani ruční nastavení modelu.
+
+- **Objekty:** lokální EfficientDet, latinské OCR, barva středu (HEX), relativní jas 0–255 a kontrast. Nejde o luxmetr.
+- **Prostor:** automatický ARCore/Depth zásah do povrchu v centru obrazu; metrický odhad vzdálenosti. Úsečka mezi 40–60 % šířky obrazu se zobrazí pouze při zásazích na stejné sledované AR rovině. Není to automatický rozměr celého objektu. Pokud AR není dostupné, aplikace se vrátí do režimu Objekty. Instalaci systémových AR služeb může být nutné potvrdit.
+- **MicroMotion:** porovnává středový výřez 64 × 64 px mezi po sobě jdoucími analyzovanými snímky. Vypočítá posun v px a px/s, odmítá nízký kontrast, nejednoznačnou shodu, změnu osvětlení a neplatné časové intervaly. Vyžaduje upevněný telefon; posun kamery od pohybu předmětu sám neoddělí. Nejde o měření vibrací v mm, frekvence ani zesílené video.
+- **Materiály:** model ML Kit Image Labeling zabalený v APK (17.0.9), vyhodnocení centrální poloviny obrazu, nejvýše tři podporované vizuální kandidáty se skóre alespoň 0,65. Zahrnuje např. kov, textil, kůži, papír, bavlnu, vlnu, porcelán, cihlu, asfalt, kámen, písek, zeminu a led. Skóre není ověřená pravděpodobnost ani chemická analýza; sklo, dřevo a plast nejsou samostatné podporované třídy tohoto modelu. Bez vhodného kandidáta zobrazí nedostupný výsledek.
+
+Model a seznam tříd: https://developers.google.com/ml-kit/vision/image-labeling/label-map
+
+Nové výpočetní testy pokrývají první snímek, nulový pohyb, posun o dva pixely, nízký kontrast, dlouhý interval a změnu osvětlení. Kompilace Androidu a měření na fyzickém telefonu vyžadují další ověření. Plocha, objem, 3D rekonstrukce, segmentace, metrická analýza vibrací a plnohodnotný materiálový model nejsou součástí tohoto preview.

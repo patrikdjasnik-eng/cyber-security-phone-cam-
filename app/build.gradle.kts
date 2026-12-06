@@ -8,8 +8,8 @@ android {
         applicationId = "cz.rabbithollow.field"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.6.1"
+        versionCode = 10
+        versionName = "0.7.0"
         manifestPlaceholders["launcherLabel"] = "@string/app_name"
         ndk { abiFilters += providers.gradleProperty("targetAbi").orElse("arm64-v8a").get() }
     }
@@ -21,7 +21,7 @@ android {
         debug {
             val isolated = providers.gradleProperty("sideBySidePreview").orNull == "true"
             applicationIdSuffix = if (isolated) ".preview.next" else ".preview"
-            if (isolated) manifestPlaceholders["launcherLabel"] = "VeloScope 0.6.1 Preview"
+            if (isolated) manifestPlaceholders["launcherLabel"] = "VeloScope 0.7.0 Preview"
         }
         release { isMinifyEnabled = false }
     }
@@ -35,6 +35,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.mediapipe:tasks-vision:0.10.32")
     implementation("com.google.ar:core:1.50.0")
     testImplementation("junit:junit:4.13.2")

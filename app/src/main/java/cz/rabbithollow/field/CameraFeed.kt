@@ -38,6 +38,9 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
     private var lastAnalysis=0L
     private var selectedLensId: String?=null
     private var focusSerial=0
+    private var recoveryAttempts=0
+    private var recoveryScheduled=false
+    private var requested=false
     var status=CameraStatus();private set
     var quality=CameraQuality.BALANCED;private set
     var barcodeMode=true
@@ -58,7 +61,12 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
         return when {ratio<.85f->"Široký";ratio>1.3f->"Tele";else->"Hlavní"}
     }
     fun start() {
-        if(camera!=null)return
+        if(camera!=null || requested)return
+        requested=true;recoveryAttempts=0
+        openCamera()
+    }
+    private fun openCamera() {
+        if(!requested)return
         val version=++generation
         view.post {
             val future=ProcessCameraProvider.getInstance(activity)
@@ -71,7 +79,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
                     mainEquivalent=equivalent(default)
                     lensIndex=lenses.indexOfFirst {Camera2CameraInfo.from(it).cameraId==selectedLensId}.takeIf {it>=0} ?: lenses.indexOf(default)
                     bind()
-                } catch(e: Exception){diagnostics?.failure("Kamera: ${e.javaClass.simpleName}: ${e.message.orEmpty()}");onMessage("Kameru se nepodařilo otevřít. Zkontroluj oprávnění a diagnostiku.")}
+                } catch(e: Exception){diagnostics?.failure("Kamera: ${e.javaClass.simpleName}: ${e.message.orEmpty()}");recover("Kameru se nepodařilo otevřít.")}
             },main)
         }
     }
@@ -140,6 +148,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
         camera?.cameraInfo?.zoomState?.removeObservers(activity)
         camera?.cameraInfo?.cameraState?.removeObservers(activity)
         owner.unbindAll()
+        camera=null
         preview.setSurfaceProvider(view.surfaceProvider)
         val group=UseCaseGroup.Builder().addUseCase(preview).addUseCase(analysis)
         view.viewPort?.let {group.setViewPort(it)}
@@ -156,11 +165,38 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
             exposureIndex=exposure.exposureCompensationIndex,exposureStep=exposure.exposureCompensationStep.toFloat(),running=true))
         current.cameraInfo.zoomState.observe(activity) {z->publish(status.copy(zoom=z.zoomRatio,minZoom=z.minZoomRatio,maxZoom=z.maxZoomRatio.coerceAtMost(8f)))}
         current.cameraInfo.zoomState.value?.let {z->current.cameraControl.setZoomRatio(1f.coerceIn(z.minZoomRatio,z.maxZoomRatio))}
-        current.cameraInfo.cameraState.observe(activity) {state->if(state.error!=null)onMessage("Kamera ohlásila chybu (${state.error!!.code}). Zkus znovu otevřít nástroj.")}
+        current.cameraInfo.cameraState.observe(activity) {state->if(state.error!=null && version==generation)recover("Kamera ohlásila chybu (${state.error!!.code}).")}
         onMessage("Celý záběr · ${status.lens.lowercase()} objektiv · klepni pro ostření")
     }
-    fun setQuality(next: CameraQuality) {if(quality!=next){quality=next;if(camera!=null)bind()}}
-    fun nextLens() {if(lenses.size>1){lensIndex=(lensIndex+1)%lenses.size;bind()}else onMessage("Další zadní objektiv Android nezpřístupnil.")}
+    private fun recover(message: String) {
+        if(!requested || recoveryScheduled)return
+        if(recoveryAttempts>=2){
+            onMessage("$message Automatická obnova nebyla úspěšná.")
+            return
+        }
+        recoveryAttempts++
+        recoveryScheduled=true
+        val version=generation
+        onMessage("$message Obnovuji kameru ($recoveryAttempts/2)…")
+        view.postDelayed({
+            if(version==generation && requested){
+                recoveryScheduled=false
+                camera?.cameraInfo?.zoomState?.removeObservers(activity)
+                camera?.cameraInfo?.cameraState?.removeObservers(activity)
+                provider?.unbindAll();camera=null
+                publish(status.copy(running=false,torch=false))
+                openCamera()
+            }
+        },1000L)
+    }
+    private fun rebindSafely() {
+        try {bind()} catch(e: Exception) {
+            diagnostics?.failure("Konfigurace kamery: "+e.javaClass.simpleName)
+            recover("Konfigurace kamery není dostupná.")
+        }
+    }
+    fun setQuality(next: CameraQuality) {if(quality!=next){quality=next;if(camera!=null)rebindSafely()}}
+    fun nextLens() {if(lenses.size>1){lensIndex=(lensIndex+1)%lenses.size;rebindSafely()}else onMessage("Další zadní objektiv Android nezpřístupnil.")}
     fun zoom(progress: Float)=zoomRatio(ZoomScale.ratio(progress.toDouble(),status.minZoom.toDouble(),status.maxZoom.toDouble()).toFloat())
     fun zoomRatio(ratio: Float) {
         val c=camera ?: return;val version=generation
@@ -186,6 +222,6 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
         val next=!status.torch;val version=generation;val future=c.cameraControl.enableTorch(next)
         future.addListener({if(version==generation)try {future.get();publish(status.copy(torch=next))}catch(_:Exception){onMessage("Přisvícení není dostupné.")}},main)
     }
-    fun stop() {generation++;camera?.cameraInfo?.zoomState?.removeObservers(activity);camera?.cameraInfo?.cameraState?.removeObservers(activity);provider?.unbindAll();camera=null;publish(status.copy(running=false,torch=false))}
+    fun stop() {requested=false;recoveryScheduled=false;generation++;camera?.cameraInfo?.zoomState?.removeObservers(activity);camera?.cameraInfo?.cameraState?.removeObservers(activity);provider?.unbindAll();camera=null;publish(status.copy(running=false,torch=false))}
     fun close() {stop();worker.shutdown()}
 }

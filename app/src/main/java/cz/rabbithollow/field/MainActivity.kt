@@ -34,7 +34,7 @@ import kotlin.math.*
 
 /** Nativní pracovní rozhraní. Kamera, databáze a výpočty zůstávají v telefonu. */
 class MainActivity: ComponentActivity(),SensorEventListener {
-    private enum class Tool { SPEED, SCAN, NATURE, VEHICLE }
+    private enum class Tool { SPEED, SCAN, NATURE, VEHICLE, VISION }
     @Volatile private var tool=Tool.SCAN
     @Volatile private var moving=true
     @Volatile private var paused=false
@@ -61,7 +61,13 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private val animalRows=mutableListOf<Array<String>>()
     private val measuring get()=tool==Tool.SPEED || tool==Tool.NATURE
     private val flying get()=tool==Tool.NATURE && animalAir
-    private val usingAr get()=measuring && !flying && moving
+    private enum class VisionMode { OBJECTS, MOTION, SPATIAL, MATERIAL }
+    @Volatile private var visionMode=VisionMode.OBJECTS
+    private var opticalPrevious: IntArray?=null
+    private var opticalTime=0.0
+    private var opticalEpoch=-1
+    private var opticalSize=0L
+    private val usingAr get()=(measuring && !flying && moving) || (tool==Tool.VISION && visionMode==VisionMode.SPATIAL)
     private val diagnostics=PipelineDiagnostics()
     private var measurementHint: TextView?=null
     private var metricReady=false
@@ -121,6 +127,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private var lookupBusy=false
     private var autoFood=false
     private var autoFoodBusy=false
+    private var foodConsentPromptOpen=false
     private val foodConsentEpoch=AtomicInteger(0)
     private var nextFoodLookup=0L
     private var foodStatus: TextView?=null
@@ -272,7 +279,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         content.addOnLayoutChangeListener {_,_,t,_,b,_,ot,_,ob->if(b-t!=ob-ot)resizeInspector(b-t)}
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         rail=LinearLayout(this).apply {tag="bottom-navigation";orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(4),dp(12),dp(4));background=Studio.chrome(this@MainActivity,true);isBaselineAligned=false}
-        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.NATURE,"Příroda","paw"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
+        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.NATURE,"Příroda","paw"),Triple(Tool.VEHICLE,"Vozidlo","car"),Triple(Tool.VISION,"Vision","focus")).forEach {(item,label,icon)->
             val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
             navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(0,-2,1f))
         }
@@ -297,8 +304,9 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun iconButton(icon: String,label: String,active: Boolean=false,action: ()->Unit)=StudioIconButton(this,icon,label,active).apply {setOnClickListener {action()}}
     private fun appMenu() {
-        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů", "Teplotní štítek · experiment")) {_,index->
-            if(index==2) {
+        AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setItems(arrayOf("O aplikaci", "Licence modelů", "Teplotní štítek · experiment", "Vision Lab · objekty, text a barvy")) {_,index->
+            if(index==3) switchTool(Tool.VISION)
+            else if(index==2) {
                 thermoLabel = ThermoLabelDialog(this) { thermoPhoto.launch("image/*") }.also { it.show() }
             } else if(index==0)AlertDialog.Builder(this).setTitle(getString(R.string.app_name)).setMessage("Verze ${BuildConfig.VERSION_NAME}\n\nOptické měření, skenování štítků a rozpoznávání zvířat.\n\nSnímky se zpracovávají v telefonu. Online katalogy a konektor vozidel používají síť po tvém zadání. Rychlosti jsou experimentální a vyžadují správné měřítko.\n\nRabbitHollow / Patrik Djasník").setPositiveButton("Zavřít",null).show()
             else {
@@ -336,23 +344,29 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun switchTool(next: Tool) {
         if(tool==next)return
-        epoch.incrementAndGet();feed.stop();ar?.stop();tool=next;paused=false;resetNatureTracking()
+        epoch.incrementAndGet();feed.stop();ar?.stop();tool=next;visionMode=VisionMode.OBJECTS;paused=false;resetNatureTracking()
         diagnostics.clear();lastScheduled=0
         hud.bitmap=null;hud.targets=emptyList();invalidateCalibration();renderTool();startCamera()
+    }
+    private fun changeVisionMode(next: VisionMode) {
+        if(tool!=Tool.VISION || visionMode==next)return
+        epoch.incrementAndGet();feed.stop();ar?.stop();visionMode=next
+        lastScheduled=0;hud.mapping=null;hud.targets=emptyList();hud.planeOutline=emptyList()
+        renderTool();startCamera()
     }
     private fun renderTool() {
         navs.forEach {(item,v)->v.setActive(item==tool)}
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=usingAr;zoomBar=null;torchControl=null;foodStatus=null;measurementHint=null;hud.measurementNote="";hud.measurementColor=purple
         calibrationQuality=null;calibrationApply=null;calibrationUndo=null;settingsControl.visibility=if(calibrating)View.GONE else View.VISIBLE
-        hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
-        hud.hint=if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
+        hud.analysisGuide=null;hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
+        hud.hint=if(tool==Tool.VISION)when(visionMode){VisionMode.OBJECTS->"ZAMIŘ NA OBJEKT NEBO TEXT";VisionMode.MOTION->"UPEVNI TELEFON · ZAMIŘ NA DETAIL";VisionMode.SPATIAL->"ZAMIŘ NA POVRCH · POMALU POHNI TELEFONEM";VisionMode.MATERIAL->"VYPLŇ STŘED OBRAZU MATERIÁLEM"}else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
-        cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
+        cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VISION->"VISION LAB / OPTICKÁ ANALÝZA";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
         val summary=LinearLayout(this).apply {tag="results-heading";gravity=Gravity.CENTER_VERTICAL;isBaselineAligned=false}
-        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
+        summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VISION->"Optická analýza";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
         metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",26f,purple)
-        subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else "detekovaných osob a vozidel",11f,muted)
+        subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else if(tool==Tool.VISION)"čekám na optickou analýzu"else "detekovaných osob a vozidel",11f,muted)
         if(tool!=Tool.VEHICLE)summary.addView(metric)
         inspector.addView(summary);addGap(inspector,4)
         if(tool!=Tool.VEHICLE)inspector.addView(subtitle)
@@ -407,6 +421,27 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 updateMeasurementHint()
                 }
             }
+            Tool.VISION -> {
+                section(inspector,"Živá analýza · offline")
+                val modes=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+                listOf(VisionMode.OBJECTS to "Objekty",VisionMode.MOTION to "MicroMotion").forEach {(mode,label)->
+                    modes.addView(modeButton(label,visionMode==mode){changeVisionMode(mode)},LinearLayout.LayoutParams(0,-2,1f))
+                }
+                inspector.addView(modes)
+                val extraModes=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+                listOf(VisionMode.SPATIAL to "Prostor",VisionMode.MATERIAL to "Materiály").forEach {(mode,label)->
+                    extraModes.addView(modeButton(label,visionMode==mode){changeVisionMode(mode)},LinearLayout.LayoutParams(0,-2,1f))
+                }
+                inspector.addView(extraModes)
+                addGap(inspector,8)
+                inspector.addView(text(when(visionMode){
+                    VisionMode.OBJECTS->"Offline OCR, objekty a optické vlastnosti povrchu. Barva a kontrast závisí na osvětlení; nejde o identifikaci materiálu."
+                    VisionMode.MOTION->"Posun středového detailu mezi snímky v pixelech. Upevni telefon. Není to metrické měření vibrací."
+                    VisionMode.SPATIAL->"AR vzdálenost středu a úsečka mezi dvěma paprsky na stejné rovině. Nejde o rozměr celého objektu."
+                    VisionMode.MATERIAL->"Vizuální kandidáti ze středu obrazu, offline ML Kit. Skóre modelu není chemická analýza ani ověřená pravděpodobnost. Neznámé materiály se nemusí rozpoznat."
+                },12f,muted))
+                addGap(inspector,8);inspector.addView(rows)
+            }
             Tool.VEHICLE -> renderVehiclePanel()
         }
         if(tool!=Tool.VEHICLE) {
@@ -422,11 +457,11 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 refreshCalibrationEditor()
             } else {
             if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)control(button("Povolit kameru",true){permissionRequested=false;startCamera()},136)
-            if(usingAr)control(button("Ruční"){changeMotion(false);calibrationDialog()}.apply {contentDescription="Ruční nastavení"},64)
+            if(usingAr && measuring)control(button("Ruční"){changeMotion(false);calibrationDialog()}.apply {contentDescription="Ruční nastavení"},64)
             control(iconButton(if(paused)"play"else "pause",if(paused)"Pokračovat v analýze"else "Pozastavit analýzu",paused){paused=!paused;epoch.incrementAndGet();tracker.reset();airMotion.reset();latestAir=emptyMap();hud.targets=emptyList();clearSpeedReadout();lastScheduled=0;renderTool()})
             if(measuring && !flying)control(button(if(moving)"Zaměřit AR"else "Kalibrace",if(moving)!metricReady else calibration==null){calibrationDialog()},96)
             if(flying)control(button("1× / let"){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(1f)},88)
-            control(iconButton("export","Exportovat CSV"){exportCsv()})
+            if(tool!=Tool.VISION)control(iconButton("export","Exportovat CSV"){exportCsv()})
             if(!usingAr) {
                 control(iconButton("minus","Oddálit na minimum"){changeZoom(0f)})
                 zoomText=mono("%.1f×".format(Locale.ROOT,latestCamera.zoom),12f,ink).apply {gravity=Gravity.CENTER;contentDescription="Aktuální přiblížení"}
@@ -449,9 +484,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         updateWorkspaceLayout()
     }
     private fun getAr(): MovingCamera {
-        if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {if(usingAr)accept(frame)else frame.close()}},{message->runOnUiThread {if(usingAr){arStatus=message;if(!metricReady)updateMeasurementHint()else setStatus(message)}}},{
+        if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {if(usingAr)accept(frame)else frame.close()}},{message->runOnUiThread {if(usingAr){arStatus=message;if(tool==Tool.VISION){setStatus(message);if(message.startsWith("AR nesleduje") || message.startsWith("AR kamera přerušena")){rows.removeAllViews();metric.text="—";subtitle.text="AR měřítko nyní není dostupné"}}else if(!metricReady)updateMeasurementHint()else setStatus(message)}}},{
             epoch.incrementAndGet();tracker.reset();runOnUiThread {if(usingAr){arHasScale=false;metricReady=false;hud.targets=emptyList();hud.planeOutline=emptyList();clearSpeedReadout();updateMeasurementHint();hud.invalidate()}}
         }).also {it.shouldAnalyze={active && !paused && !calibrating && !inferenceBusy.get()}}
+        ar!!.spatialMode=tool==Tool.VISION && visionMode==VisionMode.SPATIAL
         return ar!!
     }
     private fun cameraSettings() {
@@ -517,14 +553,29 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun startCamera() {
         if(!active || tool==Tool.VEHICLE)return
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {if(!permissionRequested){permissionRequested=true;permissions.launch(Manifest.permission.CAMERA)};return}
-        if(usingAr)getAr().start() else {feed.barcodeMode=tool==Tool.SCAN;feed.airMode=flying;feed.start()}
+        if(usingAr) {
+            val engine=getAr()
+            if(!engine.start() && !engine.awaitingInstall) {
+                if(tool==Tool.VISION){changeVisionMode(VisionMode.OBJECTS)}else changeMotion(false)
+                setStatus("AR není dostupné · detekce pokračuje bez metrického měřítka.")
+            }
+        } else {feed.barcodeMode=tool==Tool.SCAN;feed.airMode=flying;feed.start()}
     }
     private fun changeZoom(fraction: Float) {invalidateCalibration();epoch.incrementAndGet();feed.zoom(fraction);setStatus(if(measuring && !flying)"Změna přiblížení · kalibraci vozovky proveď znovu"else "Přiblížení zadní kamery upraveno")}
     private fun accept(frame: CameraFrame) {
         if(!active || tool==Tool.VEHICLE){frame.close();return}
         val hadMapping=hud.mapping!=null
         hud.mapping=frame.mapping;hud.viewport=frame.viewport
-        hud.planeOutline=if(usingAr)frame.planeOutline else calibration?.corners.orEmpty()
+        hud.analysisGuide=if(tool!=Tool.VISION)null else when(visionMode){
+            VisionMode.MATERIAL->Box(.25,.25,.75,.75)
+            VisionMode.SPATIAL->Box(.4,.48,.6,.52)
+            VisionMode.MOTION->if(frame.bitmap.width>=OpticalAnalysis.SIDE && frame.bitmap.height>=OpticalAnalysis.SIDE){
+                val x=OpticalAnalysis.SIDE/(2.0*frame.bitmap.width);val y=OpticalAnalysis.SIDE/(2.0*frame.bitmap.height)
+                Box(.5-x,.5-y,.5+x,.5+y)
+            }else null
+            VisionMode.OBJECTS->null
+        }
+        hud.planeOutline=if(usingAr && measuring)frame.planeOutline else calibration?.corners.orEmpty()
         hud.postInvalidateOnAnimation()
         if(calibrating){val oldWidth=hud.calibrationImageWidth;val oldHeight=hud.calibrationImageHeight;hud.updateCalibrationImage(frame.bitmap);if(oldWidth!=hud.calibrationImageWidth || oldHeight!=hud.calibrationImageHeight || hadMapping!=(frame.mapping!=null))refreshCalibrationEditor()}
         if(measuring && !flying && !calibrating) {
@@ -542,13 +593,65 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         val bitmap=frame.bitmap;val time=frame.time;val projector=frame.projector
         val now=SystemClock.elapsedRealtime()
         if(paused || calibrating || now-lastScheduled<80 || !inferenceBusy.compareAndSet(false,true)){frame.close();return}
-        lastScheduled=now;val version=epoch.get();val currentTool=tool;val isMoving=usingAr;val isAir=flying;val groundBirds=birdsOnGround;val distances=airRanges.toMap()
+        lastScheduled=now;val version=epoch.get();val currentTool=tool;val mode=visionMode;val isMoving=usingAr;val isAir=flying;val groundBirds=birdsOnGround;val distances=airRanges.toMap()
         val groundMapping=if(isAir || !metricReady)null else if(isMoving)projector else calibration?.let { c -> { p: V2 -> c.project(p) } }
         inference.execute {
             try {
                 if(currentTool==Tool.SCAN) {
                     val codes=vision.codes(bitmap)
                     runOnUiThread { if(version==epoch.get() && active)applyCodes(codes) }
+                } else if(currentTool==Tool.VISION) {
+                    val objects=if(mode==VisionMode.OBJECTS)vision.vehicles(bitmap,universal=true)else emptyList()
+                    val blocks=if(mode==VisionMode.OBJECTS)vision.text(bitmap)else emptyList()
+                    val materials=if(mode==VisionMode.MATERIAL)vision.materials(bitmap)else emptyList()
+                    val side=OpticalAnalysis.SIDE
+                    val optical=if(bitmap.width>=side && bitmap.height>=side) {
+                        val sample=IntArray(side*side)
+                        bitmap.getPixels(sample,0,side,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side)
+                        for(i in sample.indices){val c=sample[i];sample[i]=(77*((c shr 16) and 255)+150*((c shr 8) and 255)+29*(c and 255))/256}
+                        val dimensions=bitmap.width.toLong()*100000+bitmap.height
+                        val prior=opticalPrevious.takeIf {opticalEpoch==version && opticalSize==dimensions && mode==VisionMode.MOTION}
+                        val reading=OpticalAnalysis.analyze(sample,prior,time-opticalTime)
+                        opticalPrevious=sample;opticalTime=time;opticalEpoch=version;opticalSize=dimensions
+                        reading
+                    }else null
+                    val color=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                    val hex=String.format(Locale.ROOT,"#%06X",color and 0xFFFFFF)
+                    val targets=objects.mapIndexed {i,obj->HudTarget(obj.box,obj.label,"%.0f %%".format(Locale.ROOT,obj.confidence*100),key="object:$i")} +
+                        blocks.mapIndexed {i,block->HudTarget(block.box,block.value.orEmpty().replace('\n',' ').take(80),"OCR",key="text:$i")}
+                    runOnUiThread {
+                        if(version==epoch.get() && active && tool==Tool.VISION){
+                            hud.targets=targets
+                            metric.text=when(mode){
+                                VisionMode.OBJECTS->objects.size.toString()
+                                VisionMode.MOTION->optical?.motionPixels?.let {"%.1f px".format(Locale.ROOT,it)} ?: "—"
+                                VisionMode.SPATIAL->frame.spatial?.let {"%.2f m".format(Locale.ROOT,it.rangeMetres)} ?: "—"
+                                VisionMode.MATERIAL->materials.firstOrNull()?.first ?: "—"
+                            }
+                            subtitle.text=when(mode){
+                                VisionMode.OBJECTS->"objekty · ${blocks.size} textových bloků"
+                                VisionMode.MOTION->"posun obrazu mezi snímky"
+                                VisionMode.SPATIAL->frame.spatial?.source ?: "čekám na platný AR zásah"
+                                VisionMode.MATERIAL->"vizuální klasifikace · model ML Kit"
+                            }
+                            rows.removeAllViews()
+                            if(mode==VisionMode.SPATIAL) {
+                                rows.addView(text(frame.spatial?.horizontalSpanMetres?.let {"Úsečka mezi 40–60 % šířky obrazu: %.2f m".format(Locale.ROOT,it)} ?: "Úsečka nedostupná · oba body musí ležet na stejné sledované rovině.",14f,ink,true))
+                            }else{
+                                rows.addView(text("Barva středu: $hex",14f,ink,true))
+                                if(mode==VisionMode.MATERIAL){
+                                    if(materials.isEmpty())rows.addView(text("Žádný podporovaný kandidát nad prahem modelu.",13f,muted))
+                                    else materials.forEach {(label,score)->rows.addView(text("$label · skóre %.0f %%".format(Locale.ROOT,score*100),13f,ink,true))}
+                                }
+                                optical?.let {reading->
+                                    rows.addView(text("Jas: %.0f / 255 · kontrast: %.1f".format(Locale.ROOT,reading.brightness,reading.contrast),12f,muted))
+                                    if(mode==VisionMode.MOTION)rows.addView(text(if(reading.motionPixels!=null && reading.elapsed!=null)"Posun obrazu: %.1f px/s".format(Locale.ROOT,reading.motionPixels!!/reading.elapsed!!)else "Posun nedostupný · čekám na dostatečně výrazný a stabilní detail.",13f,ink))
+                                }
+                            }
+                            blocks.take(12).forEach {block->rows.addView(text(block.value.orEmpty().take(500),13f,ink).apply {setTextIsSelectable(true)})}
+                            if(mode!=VisionMode.SPATIAL)setStatus("VISION LAB · lokální analýza")
+                        }
+                    }
                 } else {
                     val detections=vision.vehicles(bitmap,animals=currentTool==Tool.NATURE)
                     if(version!=epoch.get())return@execute
@@ -587,6 +690,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             if(version!=epoch.get() || !active)return@runOnUiThread
             hud.targets=emptyList()
             if(currentTool==Tool.SPEED || currentTool==Tool.NATURE){detectorFault=true;clearSpeedReadout();updateMeasurementHint("Chyba detektoru","Otevři Diagnostiku měření pro konkrétní příčinu.")}
+            else if(currentTool==Tool.VISION){rows.removeAllViews();metric.text="—";subtitle.text="Analýza selhala";setStatus("Vision Lab · analýza selhala, další snímek zkusím automaticky.")}
             else setStatus("Čtení štítků selhalo. Zkus lepší světlo nebo aplikaci obnovit.")
         }
     }
@@ -614,7 +718,27 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
 
     private fun maybeLookupFood(codes: List<CodeHit>) {
-        if(!autoFood || autoFoodBusy || lookupBusy)return
+        if(!autoFood) {
+            val preferences=getSharedPreferences("catalog_options",MODE_PRIVATE)
+            if(!preferences.contains("auto_food") && !foodConsentPromptOpen && active &&
+                codes.any {hit->hit.value?.let {foodRetailCode(it,hit.format)}!=null}) {
+                foodConsentPromptOpen=true
+                fun saveChoice(enabled: Boolean) {
+                    preferences.edit().putBoolean("auto_food",enabled).apply()
+                    autoFood=enabled;foodConsentEpoch.incrementAndGet();foodAttempts.clear()
+                    if(active && tool==Tool.SCAN && !isDestroyed){renderTool();if(enabled)maybeLookupFood(codes)}
+                }
+                AlertDialog.Builder(this).setTitle("Informace o zboží automaticky")
+                    .setMessage("Pro dohledání složení a výživových údajů se veřejnému katalogu Open Food Facts odesílá pouze EAN/UPC, nikoli fotografie. Offline skenování funguje i bez tohoto souhlasu.")
+                    .setPositiveButton("Povolit"){_,_->saveChoice(true)}
+                    .setNegativeButton("Pouze offline"){_,_->saveChoice(false)}
+                    .setOnCancelListener {saveChoice(false)}
+                    .setOnDismissListener {foodConsentPromptOpen=false}
+                    .show()
+            }
+            return
+        }
+        if(autoFoodBusy || lookupBusy)return
         val now=SystemClock.elapsedRealtime()
         if(now<nextFoodLookup)return
         val gtin=codes.asSequence().mapNotNull {hit->hit.value?.let {foodRetailCode(it,hit.format)}}
