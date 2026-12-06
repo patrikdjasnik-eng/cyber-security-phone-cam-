@@ -61,7 +61,13 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private val animalRows=mutableListOf<Array<String>>()
     private val measuring get()=tool==Tool.SPEED || tool==Tool.NATURE
     private val flying get()=tool==Tool.NATURE && animalAir
-    private val usingAr get()=measuring && !flying && moving
+    private enum class VisionMode { OBJECTS, MOTION, SPATIAL }
+    @Volatile private var visionMode=VisionMode.OBJECTS
+    private var opticalPrevious: IntArray?=null
+    private var opticalTime=0.0
+    private var opticalEpoch=-1
+    private var opticalSize=0L
+    private val usingAr get()=(measuring && !flying && moving) || (tool==Tool.VISION && visionMode==VisionMode.SPATIAL)
     private val diagnostics=PipelineDiagnostics()
     private var measurementHint: TextView?=null
     private var metricReady=false
@@ -338,16 +344,22 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
     private fun switchTool(next: Tool) {
         if(tool==next)return
-        epoch.incrementAndGet();feed.stop();ar?.stop();tool=next;paused=false;resetNatureTracking()
+        epoch.incrementAndGet();feed.stop();ar?.stop();tool=next;visionMode=VisionMode.OBJECTS;paused=false;resetNatureTracking()
         diagnostics.clear();lastScheduled=0
         hud.bitmap=null;hud.targets=emptyList();invalidateCalibration();renderTool();startCamera()
+    }
+    private fun changeVisionMode(next: VisionMode) {
+        if(tool!=Tool.VISION || visionMode==next)return
+        epoch.incrementAndGet();feed.stop();ar?.stop();visionMode=next
+        lastScheduled=0;hud.mapping=null;hud.targets=emptyList();hud.planeOutline=emptyList()
+        renderTool();startCamera()
     }
     private fun renderTool() {
         navs.forEach {(item,v)->v.setActive(item==tool)}
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=usingAr;zoomBar=null;torchControl=null;foodStatus=null;measurementHint=null;hud.measurementNote="";hud.measurementColor=purple
         calibrationQuality=null;calibrationApply=null;calibrationUndo=null;settingsControl.visibility=if(calibrating)View.GONE else View.VISIBLE
         hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
-        hud.hint=if(tool==Tool.VISION)"ZAMIŘ NA OBJEKT NEBO TEXT"else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
+        hud.hint=if(tool==Tool.VISION)when(visionMode){VisionMode.OBJECTS->"ZAMIŘ NA OBJEKT NEBO TEXT";VisionMode.MOTION->"UPEVNI TELEFON · ZAMIŘ NA DETAIL";VisionMode.SPATIAL->"ZAMIŘ NA POVRCH · POMALU POHNI TELEFONEM"}else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
         cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VISION->"VISION LAB / OPTICKÁ ANALÝZA";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
@@ -411,7 +423,17 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             }
             Tool.VISION -> {
                 section(inspector,"Živá analýza · offline")
-                inspector.addView(text("Automaticky rozpoznává objekty, latinský text a barvu středu obrazu. Barva závisí na osvětlení; rozměry bez měřítka nejsou dostupné.",12f,muted))
+                val modes=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+                listOf(VisionMode.OBJECTS to "Objekty",VisionMode.MOTION to "MicroMotion",VisionMode.SPATIAL to "Prostor").forEach {(mode,label)->
+                    modes.addView(modeButton(label,visionMode==mode){changeVisionMode(mode)},LinearLayout.LayoutParams(0,-2,1f))
+                }
+                inspector.addView(modes)
+                addGap(inspector,8)
+                inspector.addView(text(when(visionMode){
+                    VisionMode.OBJECTS->"Offline OCR, objekty a optické vlastnosti povrchu. Barva a kontrast závisí na osvětlení; nejde o identifikaci materiálu."
+                    VisionMode.MOTION->"Posun středového detailu mezi snímky v pixelech. Upevni telefon. Není to metrické měření vibrací."
+                    VisionMode.SPATIAL->"AR vzdálenost středu a úsečka mezi dvěma paprsky na stejné rovině. Nejde o rozměr celého objektu."
+                },12f,muted))
                 addGap(inspector,8);inspector.addView(rows)
             }
             Tool.VEHICLE -> renderVehiclePanel()
@@ -429,7 +451,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 refreshCalibrationEditor()
             } else {
             if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)control(button("Povolit kameru",true){permissionRequested=false;startCamera()},136)
-            if(usingAr)control(button("Ruční"){changeMotion(false);calibrationDialog()}.apply {contentDescription="Ruční nastavení"},64)
+            if(usingAr && measuring)control(button("Ruční"){changeMotion(false);calibrationDialog()}.apply {contentDescription="Ruční nastavení"},64)
             control(iconButton(if(paused)"play"else "pause",if(paused)"Pokračovat v analýze"else "Pozastavit analýzu",paused){paused=!paused;epoch.incrementAndGet();tracker.reset();airMotion.reset();latestAir=emptyMap();hud.targets=emptyList();clearSpeedReadout();lastScheduled=0;renderTool()})
             if(measuring && !flying)control(button(if(moving)"Zaměřit AR"else "Kalibrace",if(moving)!metricReady else calibration==null){calibrationDialog()},96)
             if(flying)control(button("1× / let"){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(1f)},88)
@@ -456,9 +478,10 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         updateWorkspaceLayout()
     }
     private fun getAr(): MovingCamera {
-        if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {if(usingAr)accept(frame)else frame.close()}},{message->runOnUiThread {if(usingAr){arStatus=message;if(!metricReady)updateMeasurementHint()else setStatus(message)}}},{
+        if(ar==null)ar=MovingCamera(this,gl,{frame->diagnostics.capture();diagnostics.deliver(frame.mapping!=null);runOnUiThread {if(usingAr)accept(frame)else frame.close()}},{message->runOnUiThread {if(usingAr){arStatus=message;if(tool==Tool.VISION){setStatus(message);if(message.startsWith("AR nesleduje") || message.startsWith("AR kamera přerušena")){rows.removeAllViews();metric.text="—";subtitle.text="AR měřítko nyní není dostupné"}}else if(!metricReady)updateMeasurementHint()else setStatus(message)}}},{
             epoch.incrementAndGet();tracker.reset();runOnUiThread {if(usingAr){arHasScale=false;metricReady=false;hud.targets=emptyList();hud.planeOutline=emptyList();clearSpeedReadout();updateMeasurementHint();hud.invalidate()}}
         }).also {it.shouldAnalyze={active && !paused && !calibrating && !inferenceBusy.get()}}
+        ar!!.spatialMode=tool==Tool.VISION && visionMode==VisionMode.SPATIAL
         return ar!!
     }
     private fun cameraSettings() {
@@ -527,7 +550,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         if(usingAr) {
             val engine=getAr()
             if(!engine.start() && !engine.awaitingInstall) {
-                changeMotion(false)
+                if(tool==Tool.VISION){changeVisionMode(VisionMode.OBJECTS)}else changeMotion(false)
                 setStatus("AR není dostupné · detekce pokračuje bez metrického měřítka.")
             }
         } else {feed.barcodeMode=tool==Tool.SCAN;feed.airMode=flying;feed.start()}
@@ -537,7 +560,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         if(!active || tool==Tool.VEHICLE){frame.close();return}
         val hadMapping=hud.mapping!=null
         hud.mapping=frame.mapping;hud.viewport=frame.viewport
-        hud.planeOutline=if(usingAr)frame.planeOutline else calibration?.corners.orEmpty()
+        hud.planeOutline=if(usingAr && measuring)frame.planeOutline else calibration?.corners.orEmpty()
         hud.postInvalidateOnAnimation()
         if(calibrating){val oldWidth=hud.calibrationImageWidth;val oldHeight=hud.calibrationImageHeight;hud.updateCalibrationImage(frame.bitmap);if(oldWidth!=hud.calibrationImageWidth || oldHeight!=hud.calibrationImageHeight || hadMapping!=(frame.mapping!=null))refreshCalibrationEditor()}
         if(measuring && !flying && !calibrating) {
@@ -555,7 +578,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         val bitmap=frame.bitmap;val time=frame.time;val projector=frame.projector
         val now=SystemClock.elapsedRealtime()
         if(paused || calibrating || now-lastScheduled<80 || !inferenceBusy.compareAndSet(false,true)){frame.close();return}
-        lastScheduled=now;val version=epoch.get();val currentTool=tool;val isMoving=usingAr;val isAir=flying;val groundBirds=birdsOnGround;val distances=airRanges.toMap()
+        lastScheduled=now;val version=epoch.get();val currentTool=tool;val mode=visionMode;val isMoving=usingAr;val isAir=flying;val groundBirds=birdsOnGround;val distances=airRanges.toMap()
         val groundMapping=if(isAir || !metricReady)null else if(isMoving)projector else calibration?.let { c -> { p: V2 -> c.project(p) } }
         inference.execute {
             try {
@@ -563,8 +586,19 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                     val codes=vision.codes(bitmap)
                     runOnUiThread { if(version==epoch.get() && active)applyCodes(codes) }
                 } else if(currentTool==Tool.VISION) {
-                    val objects=vision.vehicles(bitmap,universal=true)
-                    val blocks=vision.text(bitmap)
+                    val objects=if(mode==VisionMode.OBJECTS)vision.vehicles(bitmap,universal=true)else emptyList()
+                    val blocks=if(mode==VisionMode.OBJECTS)vision.text(bitmap)else emptyList()
+                    val side=OpticalAnalysis.SIDE
+                    val optical=if(bitmap.width>=side && bitmap.height>=side) {
+                        val sample=IntArray(side*side)
+                        bitmap.getPixels(sample,0,side,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side)
+                        for(i in sample.indices){val c=sample[i];sample[i]=(77*((c shr 16) and 255)+150*((c shr 8) and 255)+29*(c and 255))/256}
+                        val dimensions=bitmap.width.toLong()*100000+bitmap.height
+                        val prior=opticalPrevious.takeIf {opticalEpoch==version && opticalSize==dimensions && mode==VisionMode.MOTION}
+                        val reading=OpticalAnalysis.analyze(sample,prior,time-opticalTime)
+                        opticalPrevious=sample;opticalTime=time;opticalEpoch=version;opticalSize=dimensions
+                        reading
+                    }else null
                     val color=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
                     val hex=String.format(Locale.ROOT,"#%06X",color and 0xFFFFFF)
                     val targets=objects.mapIndexed {i,obj->HudTarget(obj.box,obj.label,"%.0f %%".format(Locale.ROOT,obj.confidence*100),key="object:$i")} +
@@ -572,12 +606,28 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                     runOnUiThread {
                         if(version==epoch.get() && active && tool==Tool.VISION){
                             hud.targets=targets
-                            metric.text=objects.size.toString()
-                            subtitle.text="objekty · ${blocks.size} textových bloků"
+                            metric.text=when(mode){
+                                VisionMode.OBJECTS->objects.size.toString()
+                                VisionMode.MOTION->optical?.motionPixels?.let {"%.1f px".format(Locale.ROOT,it)} ?: "—"
+                                VisionMode.SPATIAL->frame.spatial?.let {"%.2f m".format(Locale.ROOT,it.rangeMetres)} ?: "—"
+                            }
+                            subtitle.text=when(mode){
+                                VisionMode.OBJECTS->"objekty · ${blocks.size} textových bloků"
+                                VisionMode.MOTION->"posun obrazu mezi snímky"
+                                VisionMode.SPATIAL->frame.spatial?.source ?: "čekám na platný AR zásah"
+                            }
                             rows.removeAllViews()
-                            rows.addView(text("Barva středu: $hex",14f,ink,true))
+                            if(mode==VisionMode.SPATIAL) {
+                                rows.addView(text(frame.spatial?.horizontalSpanMetres?.let {"Úsečka mezi 40–60 % šířky obrazu: %.2f m".format(Locale.ROOT,it)} ?: "Úsečka nedostupná · oba body musí ležet na stejné sledované rovině.",14f,ink,true))
+                            }else{
+                                rows.addView(text("Barva středu: $hex",14f,ink,true))
+                                optical?.let {reading->
+                                    rows.addView(text("Jas: %.0f / 255 · kontrast: %.1f".format(Locale.ROOT,reading.brightness,reading.contrast),12f,muted))
+                                    if(mode==VisionMode.MOTION)rows.addView(text(if(reading.motionPixels!=null && reading.elapsed!=null)"Posun obrazu: %.1f px/s".format(Locale.ROOT,reading.motionPixels!!/reading.elapsed!!)else "Posun nedostupný · čekám na dostatečně výrazný a stabilní detail.",13f,ink))
+                                }
+                            }
                             blocks.take(12).forEach {block->rows.addView(text(block.value.orEmpty().take(500),13f,ink).apply {setTextIsSelectable(true)})}
-                            setStatus("VISION LAB · lokální analýza")
+                            if(mode!=VisionMode.SPATIAL)setStatus("VISION LAB · lokální analýza")
                         }
                     }
                 } else {
