@@ -115,7 +115,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
                 val result=if(rotation==0)raw else Bitmap.createBitmap(raw,0,0,raw.width,raw.height,Matrix().apply {postRotate(rotation.toFloat())},true).also {if(it!==raw)raw.recycle()}
                 bitmap=result
                 val time=image.imageInfo.timestamp/1e9
-                view.post framePost@{
+                val posted = view.post framePost@{
                     if(version!=generation){result.recycle();inFlight.set(false);return@framePost}
                     val direct=runCatching {view.sensorToViewTransform?.let {CameraGeometry.fromSensor(sensorToBuffer,it,rawWidth,rawHeight,rotation,view.width,view.height)}}.getOrNull()
                     val mapping=direct ?: runCatching {
@@ -133,6 +133,7 @@ class CameraFeed(private val activity: ComponentActivity,private val view: Previ
                     val frame=CameraFrame(result,time,mapping,bearing=bearing,finished={inFlight.set(false)})
                     try {onFrame(frame)} catch(e: Exception){frame.close();diagnostics?.failure(e.javaClass.simpleName+": "+e.message);onMessage("Snímek se nepodařilo zpracovat. Otevři diagnostiku.")}
                 }
+                if(!posted){result.recycle();bitmap=null;inFlight.set(false);reserved=false;diagnostics?.failure("Náhled nepřijal analytický snímek.")}
             } catch(e: Exception){bitmap?.recycle();if(reserved)inFlight.set(false);diagnostics?.failure(e.javaClass.simpleName+": "+e.message);activity.runOnUiThread {onMessage("Analýza snímku byla přerušena. Otevři diagnostiku.")}}
             finally {image.close()}
         }
