@@ -19,7 +19,8 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
     private var detector: ObjectDetector?=null
     private var animalDetector: ObjectDetector?=null
     private val scanner=BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAllPotentialBarcodes().build())
-    fun vehicles(bitmap: Bitmap,animals: Boolean=false): List<Vehicle> {
+    private val reader=com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+    fun vehicles(bitmap: Bitmap,animals: Boolean=false,universal: Boolean=false): List<Vehicle> {
         fun create(asset: String)=ObjectDetector.createFromOptions(context,ObjectDetector.ObjectDetectorOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath(asset).build())
             .setRunningMode(RunningMode.IMAGE).setMaxResults(50).setScoreThreshold(0.30f).build())
@@ -32,7 +33,7 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
             return selected.detect(input).detections().mapNotNull { detection ->
                 val category=detection.categories().maxByOrNull { it.score() } ?: return@mapNotNull null
                 val label=MotionClasses.normalized(category.categoryName())
-                if(label !in if(animals)MotionClasses.animals else MotionClasses.traffic)return@mapNotNull null
+                if(!universal && label !in (if(animals)MotionClasses.animals else MotionClasses.traffic))return@mapNotNull null
                 val b=detection.boundingBox()
                 Vehicle(Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()),category.categoryName(),category.score().toDouble(),null)
             }
@@ -48,7 +49,16 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
             CodeHit(barcode.rawValue,formatName(barcode.format),Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()))
         }
     }
-    override fun close() { detector?.close();animalDetector?.close();scanner.close() }
+    fun text(bitmap: Bitmap): List<CodeHit> {
+        val owned=bitmap.copy(Bitmap.Config.ARGB_8888,false)
+        val task=try {reader.process(InputImage.fromBitmap(owned,0))} catch(e: Exception){owned.recycle();throw e}
+        task.addOnCompleteListener(java.util.concurrent.Executor {it.run()}) {owned.recycle()}
+        return Tasks.await(task,5,TimeUnit.SECONDS).textBlocks.mapNotNull {block->
+            val b=block.boundingBox ?: return@mapNotNull null
+            CodeHit(block.text,"TEXT",Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()))
+        }
+    }
+    override fun close() { detector?.close();animalDetector?.close();scanner.close();reader.close() }
     private fun formatName(format: Int)=when(format) {
         Barcode.FORMAT_CODE_128->"CODE 128";Barcode.FORMAT_CODE_39->"CODE 39";Barcode.FORMAT_CODE_93->"CODE 93"
         Barcode.FORMAT_EAN_13->"EAN-13";Barcode.FORMAT_EAN_8->"EAN-8";Barcode.FORMAT_UPC_A->"UPC-A";Barcode.FORMAT_UPC_E->"UPC-E"
