@@ -347,14 +347,14 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=usingAr;zoomBar=null;torchControl=null;foodStatus=null;measurementHint=null;hud.measurementNote="";hud.measurementColor=purple
         calibrationQuality=null;calibrationApply=null;calibrationUndo=null;settingsControl.visibility=if(calibrating)View.GONE else View.VISIBLE
         hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
-        hud.hint=if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
+        hud.hint=if(tool==Tool.VISION)"ZAMIŘ NA OBJEKT NEBO TEXT"else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
         cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VISION->"VISION LAB / OPTICKÁ ANALÝZA";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
         val summary=LinearLayout(this).apply {tag="results-heading";gravity=Gravity.CENTER_VERTICAL;isBaselineAligned=false}
         summary.addView(text(when(tool){Tool.SCAN->"Skladový přehled";Tool.SPEED->if(calibrating)"Kontrola plochy"else "Dopravní přehled";Tool.NATURE->if(flying)"Ptáci v letu"else "Zvířata na zemi";Tool.VISION->"Optická analýza";Tool.VEHICLE->"Prověření vozidla"},18f,ink,true).apply {maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(12)})
         metric=mono(if(tool==Tool.SCAN)"${scans.size}" else "—",26f,purple)
-        subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else "detekovaných osob a vozidel",11f,muted)
+        subtitle=text(if(tool==Tool.SCAN)"unikátních kódů v evidenci" else if(tool==Tool.NATURE)"detekovaných zvířat · informace po klepnutí"else if(tool==Tool.VISION)"čekám na optickou analýzu"else "detekovaných osob a vozidel",11f,muted)
         if(tool!=Tool.VEHICLE)summary.addView(metric)
         inspector.addView(summary);addGap(inspector,4)
         if(tool!=Tool.VEHICLE)inspector.addView(subtitle)
@@ -433,7 +433,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             control(iconButton(if(paused)"play"else "pause",if(paused)"Pokračovat v analýze"else "Pozastavit analýzu",paused){paused=!paused;epoch.incrementAndGet();tracker.reset();airMotion.reset();latestAir=emptyMap();hud.targets=emptyList();clearSpeedReadout();lastScheduled=0;renderTool()})
             if(measuring && !flying)control(button(if(moving)"Zaměřit AR"else "Kalibrace",if(moving)!metricReady else calibration==null){calibrationDialog()},96)
             if(flying)control(button("1× / let"){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(1f)},88)
-            control(iconButton("export","Exportovat CSV"){exportCsv()})
+            if(tool!=Tool.VISION)control(iconButton("export","Exportovat CSV"){exportCsv()})
             if(!usingAr) {
                 control(iconButton("minus","Oddálit na minimum"){changeZoom(0f)})
                 zoomText=mono("%.1f×".format(Locale.ROOT,latestCamera.zoom),12f,ink).apply {gravity=Gravity.CENTER;contentDescription="Aktuální přiblížení"}
@@ -618,6 +618,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             if(version!=epoch.get() || !active)return@runOnUiThread
             hud.targets=emptyList()
             if(currentTool==Tool.SPEED || currentTool==Tool.NATURE){detectorFault=true;clearSpeedReadout();updateMeasurementHint("Chyba detektoru","Otevři Diagnostiku měření pro konkrétní příčinu.")}
+            else if(currentTool==Tool.VISION){rows.removeAllViews();metric.text="—";subtitle.text="Analýza selhala";setStatus("Vision Lab · analýza selhala, další snímek zkusím automaticky.")}
             else setStatus("Čtení štítků selhalo. Zkus lepší světlo nebo aplikaci obnovit.")
         }
     }
