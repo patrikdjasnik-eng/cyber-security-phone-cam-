@@ -61,7 +61,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private val animalRows=mutableListOf<Array<String>>()
     private val measuring get()=tool==Tool.SPEED || tool==Tool.NATURE
     private val flying get()=tool==Tool.NATURE && animalAir
-    private enum class VisionMode { OBJECTS, MOTION, SPATIAL }
+    private enum class VisionMode { OBJECTS, MOTION, SPATIAL, MATERIAL }
     @Volatile private var visionMode=VisionMode.OBJECTS
     private var opticalPrevious: IntArray?=null
     private var opticalTime=0.0
@@ -359,7 +359,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=usingAr;zoomBar=null;torchControl=null;foodStatus=null;measurementHint=null;hud.measurementNote="";hud.measurementColor=purple
         calibrationQuality=null;calibrationApply=null;calibrationUndo=null;settingsControl.visibility=if(calibrating)View.GONE else View.VISIBLE
         hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
-        hud.hint=if(tool==Tool.VISION)when(visionMode){VisionMode.OBJECTS->"ZAMIŘ NA OBJEKT NEBO TEXT";VisionMode.MOTION->"UPEVNI TELEFON · ZAMIŘ NA DETAIL";VisionMode.SPATIAL->"ZAMIŘ NA POVRCH · POMALU POHNI TELEFONEM"}else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
+        hud.hint=if(tool==Tool.VISION)when(visionMode){VisionMode.OBJECTS->"ZAMIŘ NA OBJEKT NEBO TEXT";VisionMode.MOTION->"UPEVNI TELEFON · ZAMIŘ NA DETAIL";VisionMode.SPATIAL->"ZAMIŘ NA POVRCH · POMALU POHNI TELEFONEM";VisionMode.MATERIAL->"VYPLŇ STŘED OBRAZU MATERIÁLEM"}else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
         cameraTitle.text=when(tool){Tool.SCAN->"MULTISKENER / CELÝ ZÁBĚR";Tool.SPEED->if(moving)"PROVOZ / AUTOMATICKÁ KALIBRACE AR" else "PROVOZ / RUČNÍ KALIBRACE";Tool.NATURE->if(flying)"PŘÍRODA / LET · PEVNÁ KAMERA"else "PŘÍRODA / POHYB PO ZEMI";Tool.VISION->"VISION LAB / OPTICKÁ ANALÝZA";Tool.VEHICLE->"VOZIDLO / DATOVÉ ZDROJE"}
@@ -424,15 +424,21 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             Tool.VISION -> {
                 section(inspector,"Živá analýza · offline")
                 val modes=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
-                listOf(VisionMode.OBJECTS to "Objekty",VisionMode.MOTION to "MicroMotion",VisionMode.SPATIAL to "Prostor").forEach {(mode,label)->
+                listOf(VisionMode.OBJECTS to "Objekty",VisionMode.MOTION to "MicroMotion").forEach {(mode,label)->
                     modes.addView(modeButton(label,visionMode==mode){changeVisionMode(mode)},LinearLayout.LayoutParams(0,-2,1f))
                 }
                 inspector.addView(modes)
+                val extraModes=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
+                listOf(VisionMode.SPATIAL to "Prostor",VisionMode.MATERIAL to "Materiály").forEach {(mode,label)->
+                    extraModes.addView(modeButton(label,visionMode==mode){changeVisionMode(mode)},LinearLayout.LayoutParams(0,-2,1f))
+                }
+                inspector.addView(extraModes)
                 addGap(inspector,8)
                 inspector.addView(text(when(visionMode){
                     VisionMode.OBJECTS->"Offline OCR, objekty a optické vlastnosti povrchu. Barva a kontrast závisí na osvětlení; nejde o identifikaci materiálu."
                     VisionMode.MOTION->"Posun středového detailu mezi snímky v pixelech. Upevni telefon. Není to metrické měření vibrací."
                     VisionMode.SPATIAL->"AR vzdálenost středu a úsečka mezi dvěma paprsky na stejné rovině. Nejde o rozměr celého objektu."
+                    VisionMode.MATERIAL->"Vizuální kandidáti ze středu obrazu, offline ML Kit. Skóre modelu není chemická analýza ani ověřená pravděpodobnost. Neznámé materiály se nemusí rozpoznat."
                 },12f,muted))
                 addGap(inspector,8);inspector.addView(rows)
             }
@@ -588,6 +594,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                 } else if(currentTool==Tool.VISION) {
                     val objects=if(mode==VisionMode.OBJECTS)vision.vehicles(bitmap,universal=true)else emptyList()
                     val blocks=if(mode==VisionMode.OBJECTS)vision.text(bitmap)else emptyList()
+                    val materials=if(mode==VisionMode.MATERIAL)vision.materials(bitmap)else emptyList()
                     val side=OpticalAnalysis.SIDE
                     val optical=if(bitmap.width>=side && bitmap.height>=side) {
                         val sample=IntArray(side*side)
@@ -610,17 +617,23 @@ class MainActivity: ComponentActivity(),SensorEventListener {
                                 VisionMode.OBJECTS->objects.size.toString()
                                 VisionMode.MOTION->optical?.motionPixels?.let {"%.1f px".format(Locale.ROOT,it)} ?: "—"
                                 VisionMode.SPATIAL->frame.spatial?.let {"%.2f m".format(Locale.ROOT,it.rangeMetres)} ?: "—"
+                                VisionMode.MATERIAL->materials.firstOrNull()?.first ?: "—"
                             }
                             subtitle.text=when(mode){
                                 VisionMode.OBJECTS->"objekty · ${blocks.size} textových bloků"
                                 VisionMode.MOTION->"posun obrazu mezi snímky"
                                 VisionMode.SPATIAL->frame.spatial?.source ?: "čekám na platný AR zásah"
+                                VisionMode.MATERIAL->"vizuální klasifikace · model ML Kit"
                             }
                             rows.removeAllViews()
                             if(mode==VisionMode.SPATIAL) {
                                 rows.addView(text(frame.spatial?.horizontalSpanMetres?.let {"Úsečka mezi 40–60 % šířky obrazu: %.2f m".format(Locale.ROOT,it)} ?: "Úsečka nedostupná · oba body musí ležet na stejné sledované rovině.",14f,ink,true))
                             }else{
                                 rows.addView(text("Barva středu: $hex",14f,ink,true))
+                                if(mode==VisionMode.MATERIAL){
+                                    if(materials.isEmpty())rows.addView(text("Žádný podporovaný kandidát nad prahem modelu.",13f,muted))
+                                    else materials.forEach {(label,score)->rows.addView(text("$label · skóre %.0f %%".format(Locale.ROOT,score*100),13f,ink,true))}
+                                }
                                 optical?.let {reading->
                                     rows.addView(text("Jas: %.0f / 255 · kontrast: %.1f".format(Locale.ROOT,reading.brightness,reading.contrast),12f,muted))
                                     if(mode==VisionMode.MOTION)rows.addView(text(if(reading.motionPixels!=null && reading.elapsed!=null)"Posun obrazu: %.1f px/s".format(Locale.ROOT,reading.motionPixels!!/reading.elapsed!!)else "Posun nedostupný · čekám na dostatečně výrazný a stabilní detail.",13f,ink))
