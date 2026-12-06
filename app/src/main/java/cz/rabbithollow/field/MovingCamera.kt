@@ -40,6 +40,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     @Volatile var diagnosticsText="AR zatím neběželo.";private set
     private val pendingReset=AtomicBoolean(false)
     private var installRequested=false
+    var awaitingInstall=false;private set
     var running=false;private set
     private var texture=0
     private var w=1;private var h=1
@@ -63,8 +64,9 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     fun start(): Boolean {
         if(running)return true
         lastMessage.set(null)
+        awaitingInstall=false
         return try {
-            if(ArCoreApk.getInstance().requestInstall(activity,!installRequested)==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;publishState("Připravuji Služby Google Play pro AR. Dokonči instalaci; pak lze AR používat offline.");return false}
+            if(ArCoreApk.getInstance().requestInstall(activity,!installRequested)==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;awaitingInstall=true;publishState("Připravuji Služby Google Play pro AR. Dokonči instalaci; pak lze AR používat offline.");return false}
             if(session==null) {
                 session=Session(activity).also { s ->
                     depthEnabled=s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
