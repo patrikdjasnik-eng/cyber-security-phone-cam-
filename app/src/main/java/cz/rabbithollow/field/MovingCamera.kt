@@ -48,6 +48,7 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
     private var lastCamera: V3?=null
     private var hadTracking=false
     private var rotation=0
+    @Volatile var spatialMode=false
     var shouldAnalyze: ()->Boolean={true}
     private val inFlight=AtomicBoolean(false)
     private var program=0
@@ -269,7 +270,30 @@ class MovingCamera(private val activity: ComponentActivity, val surface: GLSurfa
                 fun point(p: V2): V2 {val view=FloatArray(2);frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,rawPoint(p),Coordinates2d.VIEW,view);return V2((view[0]+drawLeft)/w.toDouble(),(view[1]+drawTop)/h.toDouble())}
                 val mapping=FrameMapping.fromPoints(point(V2(0.0,0.0)),point(V2(1.0,0.0)),point(V2(0.0,1.0)))
                 val viewport=Box(drawLeft/w.toDouble(),drawTop/h.toDouble(),(drawLeft+drawWidth)/w.toDouble(),(drawTop+drawHeight)/h.toDouble())
-                onFrame(CameraFrame(bitmap,frame.timestamp/1e9,mapping,projection,viewport,outline,finished={inFlight.set(false)}))
+                val spatial=if(spatialMode)runCatching {
+                    fun surfaceHit(x: Double,y: Double): HitResult? {
+                        val screen=FloatArray(2)
+                        frame.transformCoordinates2d(Coordinates2d.IMAGE_PIXELS,rawPoint(V2(x,y)),Coordinates2d.VIEW,screen)
+                        return frame.hitTest(screen[0],screen[1]).firstOrNull { hit->
+                            val track=hit.trackable
+                            hit.distance.isFinite() && hit.distance in .2f..15f &&
+                                ((track is Plane && track.trackingState==TrackingState.TRACKING && track.isPoseInPolygon(hit.hitPose)) ||
+                                    (track is DepthPoint && track.trackingState==TrackingState.TRACKING))
+                        }
+                    }
+                    val mid=surfaceHit(.5,.5)
+                    mid?.let { hit->
+                        val plane=hit.trackable as? Plane
+                        val left=surfaceHit(.4,.5)
+                        val right=surfaceHit(.6,.5)
+                        val span=if(plane!=null && left!=null && right!=null && left.trackable==plane && right.trackable==plane){
+                            val a=left.hitPose;val b=right.hitPose
+                            V3((a.tx()-b.tx()).toDouble(),(a.ty()-b.ty()).toDouble(),(a.tz()-b.tz()).toDouble()).length().takeIf {it.isFinite() && it>0}
+                        }else null
+                        SpatialReading(hit.distance.toDouble(),span,if(plane!=null)"AR rovina"else "AR Depth")
+                    }
+                }.getOrNull()else null
+                onFrame(CameraFrame(bitmap,frame.timestamp/1e9,mapping,projection,viewport,outline,spatial=spatial,finished={inFlight.set(false)}))
             }} catch(e: Exception){inFlight.set(false);throw e}
         } catch(_:NotYetAvailableException) { /* CPU snímek ještě není dostupný. */ }
         catch(e: Exception) { invalidateRoad();publishState("AR kamera přerušena (${e.javaClass.simpleName}) · měření pozastaveno; zkus Ruční nebo nové zaměření.") }
