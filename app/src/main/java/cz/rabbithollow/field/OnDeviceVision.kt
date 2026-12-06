@@ -20,6 +20,28 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
     private var animalDetector: ObjectDetector?=null
     private val scanner=BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAllPotentialBarcodes().build())
     private val reader=com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val materialLabelerDelegate=lazy {
+        com.google.mlkit.vision.label.ImageLabeling.getClient(
+            com.google.mlkit.vision.label.defaults.ImageLabelerOptions.Builder().setConfidenceThreshold(.65f).build())
+    }
+    fun materials(bitmap: Bitmap): List<Pair<String,Float>> {
+        val width=(bitmap.width/2).coerceAtLeast(1);val height=(bitmap.height/2).coerceAtLeast(1)
+        val crop=Bitmap.createBitmap(bitmap,(bitmap.width-width)/2,(bitmap.height-height)/2,width,height)
+        val owned=crop.copy(Bitmap.Config.ARGB_8888,false)
+        if(crop!==bitmap)crop.recycle()
+        val task=try {materialLabelerDelegate.value.process(InputImage.fromBitmap(owned,0))} catch(e: Exception){owned.recycle();throw e}
+        task.addOnCompleteListener(java.util.concurrent.Executor {it.run()}) {owned.recycle()}
+        return Tasks.await(task,5,TimeUnit.SECONDS).mapNotNull {label->
+            val name=when(label.text.lowercase(java.util.Locale.ROOT)){
+                "metal"->"Kov";"textile"->"Textil";"leather"->"Kůže";"paper"->"Papír"
+                "cotton"->"Bavlna";"wool"->"Vlna";"denim"->"Džínovina"
+                "porcelain"->"Porcelán";"brick"->"Cihla";"asphalt"->"Asfalt"
+                "rock"->"Kámen";"sand"->"Písek";"soil"->"Zemina";"ice"->"Led"
+                else->null
+            }
+            if(name==null || !label.confidence.isFinite() || label.confidence<.65f)null else name to label.confidence
+        }.sortedByDescending {it.second}.take(3)
+    }
     fun vehicles(bitmap: Bitmap,animals: Boolean=false,universal: Boolean=false): List<Vehicle> {
         fun create(asset: String)=ObjectDetector.createFromOptions(context,ObjectDetector.ObjectDetectorOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath(asset).build())
@@ -58,7 +80,7 @@ class OnDeviceVision(private val context: Context) : AutoCloseable {
             CodeHit(block.text,"TEXT",Box(b.left/bitmap.width.toDouble(),b.top/bitmap.height.toDouble(),b.right/bitmap.width.toDouble(),b.bottom/bitmap.height.toDouble()))
         }
     }
-    override fun close() { detector?.close();animalDetector?.close();scanner.close();reader.close() }
+    override fun close() { detector?.close();animalDetector?.close();scanner.close();reader.close();if(materialLabelerDelegate.isInitialized())materialLabelerDelegate.value.close() }
     private fun formatName(format: Int)=when(format) {
         Barcode.FORMAT_CODE_128->"CODE 128";Barcode.FORMAT_CODE_39->"CODE 39";Barcode.FORMAT_CODE_93->"CODE 93"
         Barcode.FORMAT_EAN_13->"EAN-13";Barcode.FORMAT_EAN_8->"EAN-8";Barcode.FORMAT_UPC_A->"UPC-A";Barcode.FORMAT_UPC_E->"UPC-E"
