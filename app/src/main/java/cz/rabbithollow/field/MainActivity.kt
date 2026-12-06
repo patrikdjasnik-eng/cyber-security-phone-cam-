@@ -279,7 +279,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         content.addOnLayoutChangeListener {_,_,t,_,b,_,ot,_,ob->if(b-t!=ob-ot)resizeInspector(b-t)}
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         rail=LinearLayout(this).apply {tag="bottom-navigation";orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(4),dp(12),dp(4));background=Studio.chrome(this@MainActivity,true);isBaselineAligned=false}
-        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.NATURE,"Příroda","paw"),Triple(Tool.VEHICLE,"Vozidlo","car")).forEach {(item,label,icon)->
+        listOf(Triple(Tool.SCAN,"Sklad","scan"),Triple(Tool.SPEED,"Provoz","speed"),Triple(Tool.NATURE,"Příroda","paw"),Triple(Tool.VEHICLE,"Vozidlo","car"),Triple(Tool.VISION,"Vision","focus")).forEach {(item,label,icon)->
             val nav=StudioNav(this,label,icon).apply {setOnClickListener {switchTool(item)}}
             navs[item]=nav;rail.addView(nav,LinearLayout.LayoutParams(0,-2,1f))
         }
@@ -358,7 +358,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         navs.forEach {(item,v)->v.setActive(item==tool)}
         inspector.removeAllViews();controls.removeAllViews();hud.arMode=usingAr;zoomBar=null;torchControl=null;foodStatus=null;measurementHint=null;hud.measurementNote="";hud.measurementColor=purple
         calibrationQuality=null;calibrationApply=null;calibrationUndo=null;settingsControl.visibility=if(calibrating)View.GONE else View.VISIBLE
-        hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
+        hud.analysisGuide=null;hud.paused=paused;hud.pointMode=measuring && !flying && (moving || calibrating)
         hud.hint=if(tool==Tool.VISION)when(visionMode){VisionMode.OBJECTS->"ZAMIŘ NA OBJEKT NEBO TEXT";VisionMode.MOTION->"UPEVNI TELEFON · ZAMIŘ NA DETAIL";VisionMode.SPATIAL->"ZAMIŘ NA POVRCH · POMALU POHNI TELEFONEM";VisionMode.MATERIAL->"VYPLŇ STŘED OBRAZU MATERIÁLEM"}else if(tool==Tool.SCAN)"VÍCE ŠTÍTKŮ · JEDEN ZÁBĚR"else if(flying)"PTÁCI V LETU · TELEFON NECH UPEVNĚNÝ"else if(moving)"ZAMIŘ NA ZEM · POMALU POHNI TELEFONEM"else "ZAMIŘ NA PROVOZ"
         gl.visibility=if(usingAr)View.VISIBLE else View.INVISIBLE
         previewView.visibility=if(usingAr)View.INVISIBLE else View.VISIBLE
@@ -566,6 +566,15 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         if(!active || tool==Tool.VEHICLE){frame.close();return}
         val hadMapping=hud.mapping!=null
         hud.mapping=frame.mapping;hud.viewport=frame.viewport
+        hud.analysisGuide=if(tool!=Tool.VISION)null else when(visionMode){
+            VisionMode.MATERIAL->Box(.25,.25,.75,.75)
+            VisionMode.SPATIAL->Box(.4,.48,.6,.52)
+            VisionMode.MOTION->if(frame.bitmap.width>=OpticalAnalysis.SIDE && frame.bitmap.height>=OpticalAnalysis.SIDE){
+                val x=OpticalAnalysis.SIDE/(2.0*frame.bitmap.width);val y=OpticalAnalysis.SIDE/(2.0*frame.bitmap.height)
+                Box(.5-x,.5-y,.5+x,.5+y)
+            }else null
+            VisionMode.OBJECTS->null
+        }
         hud.planeOutline=if(usingAr && measuring)frame.planeOutline else calibration?.corners.orEmpty()
         hud.postInvalidateOnAnimation()
         if(calibrating){val oldWidth=hud.calibrationImageWidth;val oldHeight=hud.calibrationImageHeight;hud.updateCalibrationImage(frame.bitmap);if(oldWidth!=hud.calibrationImageWidth || oldHeight!=hud.calibrationImageHeight || hadMapping!=(frame.mapping!=null))refreshCalibrationEditor()}
