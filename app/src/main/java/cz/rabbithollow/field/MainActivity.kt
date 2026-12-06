@@ -121,6 +121,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private var lookupBusy=false
     private var autoFood=false
     private var autoFoodBusy=false
+    private var foodConsentPromptOpen=false
     private val foodConsentEpoch=AtomicInteger(0)
     private var nextFoodLookup=0L
     private var foodStatus: TextView?=null
@@ -517,7 +518,13 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     private fun startCamera() {
         if(!active || tool==Tool.VEHICLE)return
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {if(!permissionRequested){permissionRequested=true;permissions.launch(Manifest.permission.CAMERA)};return}
-        if(usingAr)getAr().start() else {feed.barcodeMode=tool==Tool.SCAN;feed.airMode=flying;feed.start()}
+        if(usingAr) {
+            val engine=getAr()
+            if(!engine.start() && !engine.awaitingInstall) {
+                changeMotion(false)
+                setStatus("AR není dostupné · detekce pokračuje bez metrického měřítka.")
+            }
+        } else {feed.barcodeMode=tool==Tool.SCAN;feed.airMode=flying;feed.start()}
     }
     private fun changeZoom(fraction: Float) {invalidateCalibration();epoch.incrementAndGet();feed.zoom(fraction);setStatus(if(measuring && !flying)"Změna přiblížení · kalibraci vozovky proveď znovu"else "Přiblížení zadní kamery upraveno")}
     private fun accept(frame: CameraFrame) {
@@ -614,7 +621,27 @@ class MainActivity: ComponentActivity(),SensorEventListener {
     }
 
     private fun maybeLookupFood(codes: List<CodeHit>) {
-        if(!autoFood || autoFoodBusy || lookupBusy)return
+        if(!autoFood) {
+            val preferences=getSharedPreferences("catalog_options",MODE_PRIVATE)
+            if(!preferences.contains("auto_food") && !foodConsentPromptOpen && active &&
+                codes.any {hit->hit.value?.let {foodRetailCode(it,hit.format)}!=null}) {
+                foodConsentPromptOpen=true
+                fun saveChoice(enabled: Boolean) {
+                    preferences.edit().putBoolean("auto_food",enabled).apply()
+                    autoFood=enabled;foodConsentEpoch.incrementAndGet();foodAttempts.clear()
+                    if(active && tool==Tool.SCAN && !isDestroyed){renderTool();if(enabled)maybeLookupFood(codes)}
+                }
+                AlertDialog.Builder(this).setTitle("Informace o zboží automaticky")
+                    .setMessage("Pro dohledání složení a výživových údajů se veřejnému katalogu Open Food Facts odesílá pouze EAN/UPC, nikoli fotografie. Offline skenování funguje i bez tohoto souhlasu.")
+                    .setPositiveButton("Povolit"){_,_->saveChoice(true)}
+                    .setNegativeButton("Pouze offline"){_,_->saveChoice(false)}
+                    .setOnCancelListener {saveChoice(false)}
+                    .setOnDismissListener {foodConsentPromptOpen=false}
+                    .show()
+            }
+            return
+        }
+        if(autoFoodBusy || lookupBusy)return
         val now=SystemClock.elapsedRealtime()
         if(now<nextFoodLookup)return
         val gtin=codes.asSequence().mapNotNull {hit->hit.value?.let {foodRetailCode(it,hit.format)}}
