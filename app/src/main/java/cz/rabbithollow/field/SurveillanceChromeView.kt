@@ -46,6 +46,27 @@ class SurveillanceChromeView(context: Context) : View(context) {
         paint.color = 0x4456DCEB
         paint.strokeWidth = density
         val centerX = width / 2f
+        val centerY = height / 2f
+
+        // Středový zaměřovací kruh je pouze kompoziční pomůcka.
+        // Skutečné zaostření a detekce zůstávají řízené kamerovým pipeline a HudView.
+        paint.color = 0x5556DCEB
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 0.9f * density
+        canvas.drawCircle(centerX, centerY, 18f * density, paint)
+        canvas.drawCircle(centerX, centerY, 3f * density, paint)
+        canvas.drawLine(centerX - 27f * density, centerY, centerX - 9f * density, centerY, paint)
+        canvas.drawLine(centerX + 9f * density, centerY, centerX + 27f * density, centerY, paint)
+        canvas.drawLine(centerX, centerY - 27f * density, centerX, centerY - 9f * density, paint)
+        canvas.drawLine(centerX, centerY + 9f * density, centerX, centerY + 27f * density, paint)
+
+        // Jemné postranní rysky dodávají obrazu charakter dohledového hledáčku.
+        for (i in 0..8) {
+            val y = height * (0.28f + i * 0.055f)
+            val length = if (i % 2 == 0) 7f else 3f
+            canvas.drawLine(inset, y, inset + length * density, y, paint)
+            canvas.drawLine(right - length * density, y, right, y, paint)
+        }
         for (i in -5..5) {
             val x = centerX + i * 12f * density
             val tick = if (i == 0) 8f else 4f
