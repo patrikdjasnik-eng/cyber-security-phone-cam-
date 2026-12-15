@@ -13,16 +13,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 object Studio {
-    // Obsidian foundation, lilac signal and warm-neutral graphite surfaces.
-    val background=Color.rgb(11,10,16)
-    val surface=Color.rgb(20,18,29)
-    val raised=Color.rgb(31,27,42)
-    val ink=Color.rgb(247,243,255)
-    val muted=Color.rgb(180,173,196)
-    val line=Color.rgb(54,48,70)
-    val violet=Color.rgb(222,198,255)
-    val accent=Color.rgb(100,70,164)
-    val green=Color.rgb(158,220,192)
+    // CCTV-inspired graphite/navy surfaces with a restrained cyan tracking signal.
+    val background=Color.rgb(7,11,17)
+    val surface=Color.rgb(13,20,29)
+    val raised=Color.rgb(19,30,42)
+    val ink=Color.rgb(231,242,249)
+    val muted=Color.rgb(137,160,176)
+    val line=Color.rgb(37,59,73)
+    val violet=Color.rgb(86,220,235)
+    val accent=Color.rgb(16,112,139)
+    val green=Color.rgb(111,224,174)
     private const val rowTint=0x13DEC6FF
     private val feedback=ColorStateList(
         arrayOf(intArrayOf(android.R.attr.state_pressed),intArrayOf(android.R.attr.state_focused),intArrayOf()),

@@ -244,6 +244,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         stage.addView(previewView,FrameLayout.LayoutParams(-1,-1))
         gl=android.opengl.GLSurfaceView(this).apply {visibility=View.INVISIBLE}
         stage.addView(gl,FrameLayout.LayoutParams(-1,-1))
+        stage.addView(SurveillanceChromeView(this),FrameLayout.LayoutParams(-1,-1))
         hud=HudView(this);stage.addView(hud,FrameLayout.LayoutParams(-1,-1))
         stage.addOnLayoutChangeListener {_,l,t,r,b,ol,ot,orr,ob->
             if(r-l!=orr-ol || b-t!=ob-ot){
