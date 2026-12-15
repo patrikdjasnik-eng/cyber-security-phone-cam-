@@ -470,7 +470,7 @@ class MainActivity: ComponentActivity(),SensorEventListener {
             if(flying)control(button("1× / let"){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(1f)},88)
             if(tool!=Tool.VISION)control(iconButton("export","Exportovat CSV"){exportCsv()})
             if(!usingAr) {
-                control(button("1×"){invalidateCalibration();epoch.incrementAndGet();feed.zoomRatio(1f)}.apply {contentDescription="Obnovit výchozí přiblížení"},52)
+                control(button("1×"){epoch.incrementAndGet();feed.zoomRatio(1f)}.apply {contentDescription="Obnovit výchozí přiblížení"},52)
                 control(iconButton("minus","Oddálit na minimum"){changeZoom(0f)})
                 zoomText=mono("%.1f×".format(Locale.ROOT,latestCamera.zoom),12f,ink).apply {gravity=Gravity.CENTER;contentDescription="Aktuální přiblížení"}
                 control(zoomText,47)
