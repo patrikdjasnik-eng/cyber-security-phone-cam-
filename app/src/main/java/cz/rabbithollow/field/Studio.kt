@@ -23,10 +23,10 @@ object Studio {
     val violet=Color.rgb(86,220,235)
     val accent=Color.rgb(16,112,139)
     val green=Color.rgb(111,224,174)
-    private const val rowTint=0x13DEC6FF
+    private const val rowTint=0x1356DCEB
     private val feedback=ColorStateList(
         arrayOf(intArrayOf(android.R.attr.state_pressed),intArrayOf(android.R.attr.state_focused),intArrayOf()),
-        intArrayOf(0x33DEC6FF,0x24DEC6FF,0x1CDEC6FF)
+        intArrayOf(0x3356DCEB,0x2456DCEB,0x1C56DCEB)
     )
 
     fun dp(context: Context,value: Float)=value*context.resources.displayMetrics.density
