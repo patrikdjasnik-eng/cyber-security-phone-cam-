@@ -234,12 +234,18 @@ class MainActivity: ComponentActivity(),SensorEventListener {
         root.addView(topbar,LinearLayout.LayoutParams(-1,-2))
         content=stack().apply {setPadding(dp(12),dp(8),dp(12),dp(8))}
         cameraPane=stack().apply {tag="camera-pane"}
-        val header=stack().apply {tag="camera-header";setPadding(dp(2),dp(3),dp(2),dp(10))}
+        val header=LinearLayout(this).apply {tag="camera-header";gravity=Gravity.CENTER_VERTICAL;setPadding(dp(2),dp(3),dp(2),dp(10));isBaselineAligned=false}
         cameraTitle=text("MULTISKENER",10f,ink,true).apply {letterSpacing=.08f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
-        header.addView(cameraTitle)
-        cameraMeta=mono("NATIVNÍ NÁHLED",9f,muted).apply {maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0)};header.addView(cameraMeta)
+        header.addView(cameraTitle,LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(8)})
+        cameraMeta=mono("PŘIPRAVUJI KAMERU",8f,Studio.violet).apply {
+            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;gravity=Gravity.CENTER
+            setPadding(dp(9),dp(7),dp(9),dp(7));background=Studio.shape(this@MainActivity,Studio.raised,true,6f)
+        };header.addView(cameraMeta,LinearLayout.LayoutParams(-2,-2))
         cameraPane.addView(header,LinearLayout.LayoutParams(-1,-2))
-        val stage=FrameLayout(this).apply {tag="camera-stage";setBackgroundColor(Color.rgb(7,9,13));clipChildren=true}
+        val stage=FrameLayout(this).apply {
+            tag="camera-stage";background=Studio.shape(this@MainActivity,Color.rgb(7,11,17),true,12f)
+            clipChildren=true;clipToPadding=true;clipToOutline=true
+        }
         previewView=PreviewView(this)
         stage.addView(previewView,FrameLayout.LayoutParams(-1,-1))
         gl=android.opengl.GLSurfaceView(this).apply {visibility=View.INVISIBLE}
